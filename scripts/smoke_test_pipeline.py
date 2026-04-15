@@ -1,0 +1,167 @@
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from scripts.build_motion_prediction_dataset import build_samples, group_by_session, load_frames, save_samples
+from scripts.convert_rgbt_results_to_motion_jsonl import convert_payloads, save_frames
+
+
+def make_latest_result_payloads() -> list[dict]:
+    return [
+        {
+            "sessionId": "smoke_latest",
+            "sourceType": "stream",
+            "frameIndex": 0,
+            "frameTimestamp": 0.0,
+            "detections": [{"bbox": [10, 10, 30, 30], "confidence": 0.91, "class_id": 0, "class_name": "car"}],
+            "imageSize": [640, 512],
+            "modelVersion": "rgbt_v1",
+        },
+        {
+            "sessionId": "smoke_latest",
+            "sourceType": "stream",
+            "frameIndex": 1,
+            "frameTimestamp": 0.1,
+            "detections": [{"bbox": [14, 10, 34, 30], "confidence": 0.92, "class_id": 0, "class_name": "car"}],
+            "imageSize": [640, 512],
+            "modelVersion": "rgbt_v1",
+        },
+        {
+            "sessionId": "smoke_latest",
+            "sourceType": "stream",
+            "frameIndex": 2,
+            "frameTimestamp": 0.2,
+            "detections": [{"bbox": [18, 10, 38, 30], "confidence": 0.93, "class_id": 0, "class_name": "car"}],
+            "imageSize": [640, 512],
+            "modelVersion": "rgbt_v1",
+        },
+    ]
+
+
+def make_callback_payloads() -> list[dict]:
+    return [
+        {
+            "taskId": "smoke_callback:0",
+            "sessionId": "smoke_callback",
+            "streamKey": "demo",
+            "annotationMode": "point",
+            "boxes": [{"tag": "car", "score": 0.88, "x1": 100, "y1": 100, "x2": 100, "y2": 100}],
+            "modelLatencyMs": 45,
+            "error": "",
+        },
+        {
+            "taskId": "smoke_callback:1",
+            "sessionId": "smoke_callback",
+            "streamKey": "demo",
+            "annotationMode": "point",
+            "boxes": [{"tag": "car", "score": 0.89, "x1": 104, "y1": 100, "x2": 104, "y2": 100}],
+            "modelLatencyMs": 46,
+            "error": "",
+        },
+        {
+            "taskId": "smoke_callback:2",
+            "sessionId": "smoke_callback",
+            "streamKey": "demo",
+            "annotationMode": "point",
+            "boxes": [{"tag": "car", "score": 0.90, "x1": 109, "y1": 100, "x2": 109, "y2": 100}],
+            "modelLatencyMs": 47,
+            "error": "",
+        },
+    ]
+
+
+def try_model_forward(samples_path: Path) -> dict:
+    try:
+        import torch
+    except ImportError:
+        return {"attempted": False, "reason": "torch_not_installed"}
+
+    from src.prediction.dataset import MotionPredictionDataset
+    from src.prediction.models import SpatiotemporalFusionPredictor
+
+    dataset = MotionPredictionDataset(sample_path=samples_path)
+    item = dataset[0]
+    model = SpatiotemporalFusionPredictor(future_steps=item["target_points"].shape[0])
+    model.eval()
+    with torch.no_grad():
+        output = model(
+            history_states=item["history_states"].unsqueeze(0),
+            spatial_tensor=item["spatial_tensor"].unsqueeze(0),
+            quality_features=item["quality_features"].unsqueeze(0),
+            recent_error=item["recent_error"].unsqueeze(0),
+        )
+    return {
+        "attempted": True,
+        "future_points_shape": list(output.future_points.shape),
+        "future_velocities_shape": list(output.future_velocities.shape),
+        "uncertainty_shape": list(output.uncertainty.shape),
+    }
+
+
+def main() -> None:
+    output_dir = PROJECT_ROOT / "outputs" / "smoke_tests"
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    latest_frames = convert_payloads(
+        make_latest_result_payloads(),
+        input_format="latest_result",
+        default_fps=10.0,
+        default_width=640,
+        default_height=512,
+        default_model_version="rgbt_detector",
+        point_box_size=8.0,
+        name_to_id={},
+    )
+    latest_frames_path = output_dir / "latest_frames.jsonl"
+    save_frames(latest_frames_path, latest_frames)
+
+    callback_frames = convert_payloads(
+        make_callback_payloads(),
+        input_format="callback",
+        default_fps=10.0,
+        default_width=640,
+        default_height=512,
+        default_model_version="rgbt_detector",
+        point_box_size=8.0,
+        name_to_id={"car": 0},
+    )
+    callback_frames_path = output_dir / "callback_frames.jsonl"
+    save_frames(callback_frames_path, callback_frames)
+
+    loaded_frames = load_frames(latest_frames_path, min_confidence=0.0)
+    frames_by_session = group_by_session(loaded_frames)
+    samples = build_samples(
+        frames_by_session=frames_by_session,
+        history_size=2,
+        future_size=1,
+        iou_threshold=0.3,
+        max_missed_frames=6,
+    )
+    samples_path = output_dir / "motion_samples.jsonl"
+    save_samples(samples_path, samples)
+
+    summary = {
+        "latest_result_frames": len(latest_frames),
+        "callback_frames": len(callback_frames),
+        "motion_samples": len(samples),
+        "sample_preview": samples[0].to_dict() if samples else None,
+        "model_forward": try_model_forward(samples_path),
+        "artifacts": {
+            "latest_frames": str(latest_frames_path),
+            "callback_frames": str(callback_frames_path),
+            "motion_samples": str(samples_path),
+        },
+    }
+    summary_path = output_dir / "smoke_test_summary.json"
+    summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps({"summary_path": str(summary_path), **summary}, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

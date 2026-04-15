@@ -1,0 +1,222 @@
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Deque, Dict, Iterable, List
+
+from src.data.structures import DetectionObservation, FrameDetections, TrackObservation
+
+
+def _iou(box_a: List[float], box_b: List[float]) -> float:
+    ax1, ay1, ax2, ay2 = [float(v) for v in box_a[:4]]
+    bx1, by1, bx2, by2 = [float(v) for v in box_b[:4]]
+    inter_x1 = max(ax1, bx1)
+    inter_y1 = max(ay1, by1)
+    inter_x2 = min(ax2, bx2)
+    inter_y2 = min(ay2, by2)
+    inter_w = max(0.0, inter_x2 - inter_x1)
+    inter_h = max(0.0, inter_y2 - inter_y1)
+    inter_area = inter_w * inter_h
+    if inter_area <= 0:
+        return 0.0
+    area_a = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
+    area_b = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+    union = area_a + area_b - inter_area
+    return inter_area / max(union, 1e-6)
+
+
+def _quality_features(item: DetectionObservation) -> Dict[str, float]:
+    quality = {
+        "confidence": float(item.confidence),
+        "rgb_brightness": float(item.rgb_brightness or 0.0),
+        "thermal_contrast": float(item.thermal_contrast or 0.0),
+        "occlusion_score": float(item.occlusion_score or 0.0),
+    }
+    quality["modality_quality"] = 0.5 * quality["rgb_brightness"] + 0.5 * quality["thermal_contrast"]
+    return quality
+
+
+@dataclass(slots=True)
+class TrackState:
+    track_id: int
+    class_id: int
+    class_name: str
+    last_bbox: List[float]
+    last_frame_index: int
+    last_timestamp: float
+    age: int = 1
+    missed_frames: int = 0
+    history: Deque[TrackObservation] = field(default_factory=deque, repr=False)
+
+    def append(self, observation: TrackObservation, max_history: int) -> None:
+        self.last_bbox = list(observation.bbox)
+        self.last_frame_index = int(observation.frame_index)
+        self.last_timestamp = float(observation.frame_timestamp)
+        self.age += 1
+        self.missed_frames = 0
+        self.history.append(observation)
+        while len(self.history) > max_history:
+            self.history.popleft()
+
+    def mark_missed(self) -> None:
+        self.missed_frames += 1
+
+    def recent_observations(self) -> List[TrackObservation]:
+        return list(self.history)
+
+
+class SimpleTrackManager:
+    """Lightweight tracking-by-detection baseline for i-predictor."""
+
+    def __init__(
+        self,
+        iou_threshold: float = 0.3,
+        max_missed_frames: int = 6,
+        max_history: int = 16,
+    ) -> None:
+        self.iou_threshold = float(iou_threshold)
+        self.max_missed_frames = int(max_missed_frames)
+        self.max_history = int(max_history)
+        self._next_track_id = 1
+        self._tracks: Dict[int, TrackState] = {}
+
+    def reset(self) -> None:
+        self._next_track_id = 1
+        self._tracks.clear()
+
+    def active_tracks(self) -> Dict[int, TrackState]:
+        return dict(self._tracks)
+
+    def update(self, frame: FrameDetections) -> List[TrackObservation]:
+        detections = list(frame.detections)
+        active_ids = set(self._tracks)
+        matches = self._associate(detections)
+        observations: List[TrackObservation] = []
+
+        matched_track_ids = set()
+        matched_detection_ids = set()
+        for track_id, detection_index in matches.items():
+            matched_track_ids.add(track_id)
+            matched_detection_ids.add(detection_index)
+            track = self._tracks[track_id]
+            detection = detections[detection_index]
+            observation = self._build_observation(track, detection, frame)
+            track.append(observation, max_history=self.max_history)
+            observations.append(observation)
+
+        for idx, detection in enumerate(detections):
+            if idx in matched_detection_ids:
+                continue
+            track_id = self._allocate_track_id()
+            observation = self._build_new_observation(track_id, detection, frame)
+            track = TrackState(
+                track_id=track_id,
+                class_id=observation.class_id,
+                class_name=observation.class_name,
+                last_bbox=list(observation.bbox),
+                last_frame_index=observation.frame_index,
+                last_timestamp=observation.frame_timestamp,
+            )
+            track.append(observation, max_history=self.max_history)
+            self._tracks[track_id] = track
+            observations.append(observation)
+
+        for track_id in active_ids - matched_track_ids:
+            track = self._tracks.get(track_id)
+            if track is None:
+                continue
+            track.mark_missed()
+
+        self._tracks = {
+            track_id: track
+            for track_id, track in self._tracks.items()
+            if track.missed_frames <= self.max_missed_frames
+        }
+        observations.sort(key=lambda item: item.track_id)
+        return observations
+
+    def export_track_windows(self, history_size: int, future_size: int = 0) -> Iterable[List[TrackObservation]]:
+        min_length = int(history_size) + int(future_size)
+        for track in self._tracks.values():
+            history = track.recent_observations()
+            if len(history) < min_length:
+                continue
+            yield history[-min_length:]
+
+    def _associate(self, detections: List[DetectionObservation]) -> Dict[int, int]:
+        matches: Dict[int, int] = {}
+        assigned_detections = set()
+        scored_pairs: List[tuple[float, int, int]] = []
+        for track_id, track in self._tracks.items():
+            for detection_index, detection in enumerate(detections):
+                if detection.class_id != track.class_id:
+                    continue
+                score = _iou(track.last_bbox, detection.bbox)
+                if score >= self.iou_threshold:
+                    scored_pairs.append((score, track_id, detection_index))
+        scored_pairs.sort(reverse=True)
+        for _, track_id, detection_index in scored_pairs:
+            if track_id in matches or detection_index in assigned_detections:
+                continue
+            matches[track_id] = detection_index
+            assigned_detections.add(detection_index)
+        return matches
+
+    def _allocate_track_id(self) -> int:
+        track_id = self._next_track_id
+        self._next_track_id += 1
+        return track_id
+
+    def _build_new_observation(
+        self,
+        track_id: int,
+        detection: DetectionObservation,
+        frame: FrameDetections,
+    ) -> TrackObservation:
+        return TrackObservation(
+            track_id=track_id,
+            frame_index=frame.frame_index,
+            frame_timestamp=frame.frame_timestamp,
+            center_x=float(detection.center_x or 0.0),
+            center_y=float(detection.center_y or 0.0),
+            velocity_x=0.0,
+            velocity_y=0.0,
+            width=float(detection.width or 0.0),
+            height=float(detection.height or 0.0),
+            angle=float(detection.angle),
+            confidence=float(detection.confidence),
+            class_id=int(detection.class_id),
+            class_name=detection.class_name,
+            bbox=list(detection.bbox),
+            quality=_quality_features(detection),
+        )
+
+    def _build_observation(
+        self,
+        track: TrackState,
+        detection: DetectionObservation,
+        frame: FrameDetections,
+    ) -> TrackObservation:
+        center_x = float(detection.center_x or 0.0)
+        center_y = float(detection.center_y or 0.0)
+        prev = track.history[-1] if track.history else None
+        dt = max(float(frame.frame_timestamp - track.last_timestamp), 1e-6)
+        velocity_x = 0.0 if prev is None else (center_x - prev.center_x) / dt
+        velocity_y = 0.0 if prev is None else (center_y - prev.center_y) / dt
+        return TrackObservation(
+            track_id=track.track_id,
+            frame_index=frame.frame_index,
+            frame_timestamp=frame.frame_timestamp,
+            center_x=center_x,
+            center_y=center_y,
+            velocity_x=velocity_x,
+            velocity_y=velocity_y,
+            width=float(detection.width or 0.0),
+            height=float(detection.height or 0.0),
+            angle=float(detection.angle),
+            confidence=float(detection.confidence),
+            class_id=int(detection.class_id),
+            class_name=detection.class_name,
+            bbox=list(detection.bbox),
+            quality=_quality_features(detection),
+        )
