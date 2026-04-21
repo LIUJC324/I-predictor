@@ -5,6 +5,33 @@ from typing import Dict
 import torch
 
 
+def constant_velocity_future_points(
+    last_xy: torch.Tensor,
+    last_vxy: torch.Tensor,
+    num_steps: int,
+    dt: float,
+) -> torch.Tensor:
+    """Extrapolate future positions with constant velocity. last_* are [B, 2]; returns [B, num_steps, 2]."""
+    if num_steps < 1:
+        raise ValueError("num_steps must be >= 1")
+    device, dtype = last_xy.device, last_xy.dtype
+    k = torch.arange(1, num_steps + 1, device=device, dtype=dtype).view(1, -1, 1)
+    return last_xy.unsqueeze(1) + k * float(dt) * last_vxy.unsqueeze(1)
+
+
+def summarize_cv_baseline_metrics(
+    last_xy: torch.Tensor,
+    last_vxy: torch.Tensor,
+    target_points: torch.Tensor,
+    dt: float,
+) -> Dict[str, float]:
+    """ADE/FDE for constant-velocity baseline vs the same targets as the model (same frame as last_xy)."""
+    t = int(target_points.shape[1])
+    pred = constant_velocity_future_points(last_xy, last_vxy, t, dt)
+    ade, fde = displacement_errors(pred_points=pred, target_points=target_points)
+    return {"cv_ade": float(ade.item()), "cv_fde": float(fde.item())}
+
+
 def displacement_errors(
     pred_points: torch.Tensor,
     target_points: torch.Tensor,

@@ -1,0 +1,24 @@
+{
+  "record_type": "per_frame",
+  "detections_path": ["detections"],
+  "bbox_format": "xyxy",
+  "bbox_normalized": false,
+  "frame": {
+    "session_id": ["video_id"],
+    "frame_index": ["frame_id"],
+    "frame_timestamp": ["timestamp"],
+    "image_width": ["width"],
+    "image_height": ["height"],
+    "model_version": ["model"],
+    "source_type": ["source_type"]
+  },
+  "detection": {
+    "bbox": ["xyxy"],
+    "confidence": ["conf"],
+    "class_id": ["cls"],
+    "class_name": ["name"],
+    "rgb_brightness": ["rgb_brightness"],
+    "thermal_contrast": ["thermal_contrast"],
+    "occlusion_score": ["occlusion_score"]
+  }
+}

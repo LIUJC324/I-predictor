@@ -1,0 +1,32 @@
+project_name: i_predictor_stage2_kitti_finetune
+seed: 42
+
+data:
+  samples_path: ./datasets/motion_samples/kitti_train_samples.jsonl
+  val_ratio: 0.2
+  split_mode: by_session
+  spatial_size: 32
+  spatial_channels: 6
+
+model:
+  state_dim: 10
+  quality_dim: 6
+  error_dim: 4
+  hidden_dim: 64
+  future_steps: 5
+  spatial_channels: 6
+
+train:
+  epochs: 15
+  batch_size: 32
+  num_workers: 0
+  lr: 0.00005
+  weight_decay: 0.0001
+  point_loss_weight: 1.0
+  velocity_loss_weight: 0.2
+  uncertainty_loss_weight: 0.0
+  tensorboard: false
+  amp: true
+  device: cuda:0
+  # 若做两阶段训练：在此添加 resume_from: <stage1 产出的 v2 best.pt>
+  output_dir: ./outputs/train_runs

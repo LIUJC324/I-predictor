@@ -1,5 +1,14 @@
 """Prediction models for i-predictor."""
 
-from src.prediction.models.spatiotemporal_fusion_predictor import PredictorOutput, SpatiotemporalFusionPredictor
+from src.prediction.models.factory import build_motion_predictor
+from src.prediction.models.fusion_components import PredictorOutput
+from src.prediction.models.transformer_fusion_predictor import TransformerFusionPredictor
 
-__all__ = ["PredictorOutput", "SpatiotemporalFusionPredictor"]
+MotionPredictor = TransformerFusionPredictor
+
+__all__ = [
+    "PredictorOutput",
+    "TransformerFusionPredictor",
+    "MotionPredictor",
+    "build_motion_predictor",
+]

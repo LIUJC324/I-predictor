@@ -7,7 +7,7 @@
 3. 已补第一版核心骨架：
    - `src/data/structures.py`
    - `src/tracking/tracker.py`
-   - `src/prediction/models/spatiotemporal_fusion_predictor.py`
+   - `src/prediction/models/transformer_fusion_predictor.py`、`fusion_components.py`
    - `scripts/build_motion_prediction_dataset.py`
 4. 已补最小训练链：
    - `src/prediction/dataset.py`
@@ -57,7 +57,7 @@
 
 短期目标是把“可讨论的方案”变成“可训练、可对接、可展示的最小系统”：
 
-`frame detections -> tracking -> motion samples -> spatiotemporal fusion predictor`
+`frame detections -> tracking -> motion samples -> TransformerFusionPredictor`
 
 ## 接下来最优先
 

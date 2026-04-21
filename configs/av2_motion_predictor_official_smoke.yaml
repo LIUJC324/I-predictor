@@ -1,0 +1,43 @@
+# 官方 50/60 窗口烟测：先运行 scripts/bootstrap_av2_official_smoke_data.py 生成 JSONL，再训本配置。
+#   py -3 scripts/bootstrap_av2_official_smoke_data.py
+#   py -3 scripts/train_motion_predictor.py --config configs/av2_motion_predictor_official_smoke.yaml --epochs 3
+project_name: i_predictor_av2_official_smoke
+seed: 42
+
+data:
+  train_samples_path: ./datasets/motion_samples/av2_motion_train.jsonl
+  val_samples_path: ./datasets/motion_samples/av2_motion_val.jsonl
+  max_samples_train: 8000
+  max_samples_val: 4000
+  agent_centric: true
+  spatial_size: 32
+  spatial_channels: 6
+  motion_dt: 0.1
+  log_constant_velocity_baseline: true
+
+model:
+  state_dim: 10
+  quality_dim: 6
+  error_dim: 4
+  hidden_dim: 64
+  future_steps: 60
+  spatial_channels: 6
+
+train:
+  epochs: 5
+  batch_size: 8
+  num_workers: 0
+  lr: 0.0001
+  weight_decay: 0.0001
+  lr_scheduler: cosine
+  warmup_epochs: 1
+  min_lr_ratio: 0.05
+  grad_clip_norm: 1.0
+  early_stop_patience: 0
+  point_loss_weight: 1.0
+  velocity_loss_weight: 0.2
+  uncertainty_loss_weight: 0.0
+  tensorboard: false
+  amp: true
+  device: auto
+  output_dir: ./outputs/train_runs

@@ -2,7 +2,8 @@
 
 from src.prediction.dataset import MotionPredictionDataset, motion_collate_fn
 from src.prediction.metrics import displacement_errors, point_rmse, summarize_prediction_metrics, velocity_l1
-from src.prediction.models.spatiotemporal_fusion_predictor import PredictorOutput, SpatiotemporalFusionPredictor
+from src.prediction.models.factory import build_motion_predictor
+from src.prediction.models.fusion_components import PredictorOutput
 
 __all__ = [
     "MotionPredictionDataset",
@@ -12,5 +13,5 @@ __all__ = [
     "summarize_prediction_metrics",
     "velocity_l1",
     "PredictorOutput",
-    "SpatiotemporalFusionPredictor",
+    "build_motion_predictor",
 ]

@@ -83,11 +83,25 @@ def try_model_forward(samples_path: Path) -> dict:
         return {"attempted": False, "reason": "torch_not_installed"}
 
     from src.prediction.dataset import MotionPredictionDataset
-    from src.prediction.models import SpatiotemporalFusionPredictor
+    from src.prediction.models import build_motion_predictor
 
     dataset = MotionPredictionDataset(sample_path=samples_path)
     item = dataset[0]
-    model = SpatiotemporalFusionPredictor(future_steps=item["target_points"].shape[0])
+    model_cfg = {
+        "architecture": "transformer_fusion",
+        "state_dim": int(item["history_states"].shape[-1]),
+        "quality_dim": int(item["quality_features"].shape[-1]),
+        "error_dim": int(item["recent_error"].shape[-1]),
+        "hidden_dim": 128,
+        "future_steps": int(item["target_points"].shape[0]),
+        "spatial_channels": int(item["spatial_tensor"].shape[0]),
+        "transformer_layers": 2,
+        "transformer_heads": 8,
+        "transformer_ff_dim": 512,
+        "dropout": 0.0,
+        "max_history_len": 32,
+    }
+    model = build_motion_predictor(model_cfg)
     model.eval()
     with torch.no_grad():
         output = model(

@@ -1,0 +1,30 @@
+# AV2 val JSONL、by_session 15%、agent_centric、60 步、hidden 128；checkpoint 请换为新训 v2 权重路径。
+# eval: py -3 scripts/eval_motion_predictor.py --config configs/regression/av2_eval_run_20260418_000413.yaml --checkpoint <你的best.pt> --device auto
+project_name: regression_eval_av2_run_20260418_000413
+seed: 42
+
+data:
+  samples_path: ./datasets/motion_samples/av2_motion_val.jsonl
+  max_samples: 120000
+  val_ratio: 0.15
+  split_mode: by_session
+  agent_centric: true
+  spatial_size: 32
+  spatial_channels: 6
+  motion_dt: 0.1
+  log_constant_velocity_baseline: true
+
+model:
+  state_dim: 10
+  quality_dim: 6
+  error_dim: 4
+  hidden_dim: 128
+  future_steps: 60
+  spatial_channels: 6
+
+train:
+  batch_size: 16
+  num_workers: 0
+  amp: true
+  device: auto
+  output_dir: ./outputs/train_runs

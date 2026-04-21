@@ -31,14 +31,32 @@ def main() -> None:
     torch = ensure_torch()
 
     from src.prediction.dataset import MotionPredictionDataset
-    from src.prediction.models import SpatiotemporalFusionPredictor
+    from src.prediction.models import build_motion_predictor
 
     dataset = MotionPredictionDataset(sample_path=args.samples)
     item = dataset[min(max(args.index, 0), len(dataset) - 1)]
 
-    model = SpatiotemporalFusionPredictor(future_steps=item["target_points"].shape[0])
+    model_cfg: dict
     if args.checkpoint is not None:
         checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+        model_cfg = dict((checkpoint.get("config") or {}).get("model") or {})
+    else:
+        model_cfg = {
+            "architecture": "transformer_fusion",
+            "state_dim": int(item["history_states"].shape[-1]),
+            "quality_dim": int(item["quality_features"].shape[-1]),
+            "error_dim": int(item["recent_error"].shape[-1]),
+            "hidden_dim": 128,
+            "future_steps": int(item["target_points"].shape[0]),
+            "spatial_channels": int(item["spatial_tensor"].shape[0]),
+            "transformer_layers": 3,
+            "transformer_heads": 8,
+            "transformer_ff_dim": 512,
+            "dropout": 0.1,
+            "max_history_len": 32,
+        }
+    model = build_motion_predictor(model_cfg)
+    if args.checkpoint is not None:
         model.load_state_dict(checkpoint["model_state_dict"], strict=False)
     model.eval()
 

@@ -1,0 +1,34 @@
+# 在序列级划分验证集基础上，小学习率微调并启用轻微不确定度正则（需从已有 best.pt 启动）。
+# 示例（从第 1 轮跑满本配置的 epochs，避免沿用 checkpoint 里的 epoch 计数导致只训后半段）：
+#   py -3 scripts/train_motion_predictor.py --config configs/kitti_finetune_lr5e5_unc001.yaml [--resume-from <v2_best.pt> --reinit-schedule]
+project_name: i_predictor_kitti_finetune_lr5e5_unc001
+seed: 42
+
+data:
+  samples_path: ./datasets/motion_samples/kitti_train_samples.jsonl
+  val_ratio: 0.2
+  split_mode: by_session
+  spatial_size: 32
+  spatial_channels: 6
+
+model:
+  state_dim: 10
+  quality_dim: 6
+  error_dim: 4
+  hidden_dim: 64
+  future_steps: 5
+  spatial_channels: 6
+
+train:
+  epochs: 50
+  batch_size: 32
+  num_workers: 0
+  lr: 5.0e-5
+  weight_decay: 0.0001
+  point_loss_weight: 1.0
+  velocity_loss_weight: 0.2
+  uncertainty_loss_weight: 0.001
+  tensorboard: false
+  amp: true
+  device: cuda:0
+  output_dir: ./outputs/train_runs

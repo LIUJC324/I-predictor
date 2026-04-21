@@ -1,0 +1,46 @@
+# Mixkit 合并包（含 tracker 遮挡代理）— 与旧 GRU 权重不兼容；请从零训练本配置。
+# 数据：merged_motion_samples_occlproxy.jsonl（见 scripts/rebuild_motion_samples_from_frames.py）
+project_name: i_predictor_open_mixkit_occlproxy_finetune
+seed: 42
+
+data:
+  samples_path: ./datasets/motion_samples/open_mixkit_pack/merged_motion_samples_occlproxy.jsonl
+  val_ratio: 0.15
+  split_mode: random
+  spatial_size: 32
+  spatial_channels: 6
+  motion_dt: 0.1
+  log_constant_velocity_baseline: true
+
+model:
+  architecture: transformer_fusion
+  state_dim: 10
+  quality_dim: 6
+  error_dim: 4
+  hidden_dim: 128
+  future_steps: 5
+  spatial_channels: 6
+  transformer_layers: 3
+  transformer_heads: 8
+  transformer_ff_dim: 512
+  dropout: 0.1
+  max_history_len: 32
+
+train:
+  epochs: 20
+  batch_size: 16
+  num_workers: 0
+  lr: 0.00005
+  weight_decay: 0.0001
+  point_loss_weight: 1.0
+  velocity_loss_weight: 0.2
+  uncertainty_loss_weight: 0.0
+  lr_scheduler: cosine
+  warmup_epochs: 2
+  min_lr_ratio: 0.1
+  grad_clip_norm: 1.0
+  early_stop_patience: 0
+  tensorboard: false
+  amp: true
+  device: auto
+  output_dir: ./outputs/train_runs

@@ -55,17 +55,21 @@ I-predictor/
 
 - `src/data/structures.py`
 - `scripts/convert_rgbt_results_to_motion_jsonl.py`
+- `scripts/convert_yolo_results_to_motion_jsonl.py`
 - `scripts/prepare_motion_samples_from_rgbt.py`
+- `scripts/prepare_motion_samples_from_yolo.py`
 - `scripts/build_motion_prediction_dataset.py`
 
 ### 跟踪与预测
 
 - `src/tracking/tracker.py`
-- `src/prediction/models/spatiotemporal_fusion_predictor.py`
+- `src/prediction/models/`（**TransformerFusionPredictor** + `fusion_components.py`，`build_motion_predictor`）
 - `src/prediction/dataset.py`
 - `src/prediction/metrics.py`
 
 ### 训练与演示
+
+智驾场景下主训 / 辅训 / 消融流程与公开数据 train–val 说明见：`docs/MOTION_PREDICTOR_TRAINING_STAGES_ZH.md`。训练默认使用配置项 `data.split_mode: by_session`，按 `session_id` 划分 train/val，避免同序列泄漏到验证集。公开主训推荐 **Argoverse 2 Motion Forecasting**：`scripts/convert_av2_motion_forecasting_to_motion_jsonl.py` → `configs/av2_motion_predictor.yaml`。
 
 - `scripts/train_motion_predictor.py`
 - `scripts/demo_motion_predictor.py`
@@ -113,11 +117,67 @@ python scripts/prepare_motion_samples_from_rgbt.py \
   --future 5
 ```
 
+### 2.1 从 YOLO 结果生成标准 frame JSONL
+
+可先使用示例映射文件 `configs/yolo_field_mapping.example.json`，按你的 YOLO 输出字段做修改：
+
+```bash
+python scripts/convert_yolo_results_to_motion_jsonl.py \
+  --input path/to/yolo_outputs.jsonl \
+  --output outputs/yolo_frames.jsonl \
+  --mapping-config configs/yolo_field_mapping.example.json \
+  --default-fps 10 \
+  --default-width 1280 \
+  --default-height 720
+```
+
+### 2.2 YOLO 一步生成 motion samples
+
+```bash
+python scripts/prepare_motion_samples_from_yolo.py \
+  --input path/to/yolo_outputs.jsonl \
+  --frames-output outputs/yolo_frames.jsonl \
+  --samples-output outputs/yolo_motion_samples.jsonl \
+  --mapping-config configs/yolo_field_mapping.example.json \
+  --history 8 \
+  --future 5
+```
+
 ### 3. 训练第一版预测器
 
 ```bash
 python scripts/train_motion_predictor.py \
   --config configs/default_motion_predictor.yaml
+```
+
+训练过程中会在 run 目录下自动生成：
+
+1. `training.log`（纯文本/JSON 行日志）
+2. `metrics.jsonl`
+3. `metrics.csv`
+4. `tensorboard/`（可直接可视化）
+
+使用 TensorBoard 可视化：
+
+```bash
+tensorboard --logdir outputs/train_runs
+```
+
+继续训练（断点续训）示例：
+
+```bash
+python scripts/train_motion_predictor.py \
+  --config configs/kitti_motion_predictor.yaml \
+  --resume-from outputs/train_runs/run_xxx/best.pt \
+  --epochs 80
+```
+
+GPU 加速示例：
+
+```bash
+python scripts/train_motion_predictor.py \
+  --config configs/kitti_motion_predictor.yaml \
+  --device cuda:0
 ```
 
 ## 当前可展示成果

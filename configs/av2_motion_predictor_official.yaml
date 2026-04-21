@@ -1,0 +1,53 @@
+# AV2 Motion Forecasting 对齐：官方 train / val 各一份 JSONL，预测 6s（60 步 @10Hz）+ 历史 5s（50 步）。
+# 须用相同 --history / --future 重新 convert，否则与 model.future_steps 不一致会报错。
+#
+# 生成数据：
+#   全量 val（默认路径）：py -3 scripts/convert_av2_full_release_to_jsonl.py --split val
+#   全量 train+val：先解压 train 到 datasets/raw/av2_motion_forecasting/train_extract/train 再：
+#     py -3 scripts/convert_av2_full_release_to_jsonl.py --split both
+#   或手写：py -3 scripts/convert_av2_motion_forecasting_to_motion_jsonl.py --av2-root <...> --output ... --history 50 --future 60
+#   无真数据烟测：py -3 scripts/bootstrap_av2_official_smoke_data.py  再使用 configs/av2_motion_predictor_official_smoke.yaml
+#
+# 若尚无官方 train 的 JSONL：先用 configs/av2_motion_predictor_official_session_split.yaml（全量 val 按 session 划分训/验）。
+# 训练：py -3 scripts/train_motion_predictor.py --config configs/av2_motion_predictor_official.yaml
+# 离线评估：py -3 scripts/eval_motion_predictor.py --config configs/av2_motion_predictor_official.yaml --checkpoint <run_dir>/best.pt
+project_name: i_predictor_av2_motion_official
+seed: 42
+
+data:
+  train_samples_path: ./datasets/motion_samples/av2_motion_train.jsonl
+  val_samples_path: ./datasets/motion_samples/av2_motion_val.jsonl
+  max_samples_train: 100000
+  # max_samples_val: 20000  # 全量 val 过大时可开
+  agent_centric: true
+  spatial_size: 32
+  spatial_channels: 6
+  motion_dt: 0.1
+  log_constant_velocity_baseline: true
+
+model:
+  state_dim: 10
+  quality_dim: 6
+  error_dim: 4
+  hidden_dim: 128
+  future_steps: 60
+  spatial_channels: 6
+
+train:
+  epochs: 40
+  batch_size: 24
+  num_workers: 0
+  lr: 0.0001
+  weight_decay: 0.0001
+  lr_scheduler: cosine
+  warmup_epochs: 3
+  min_lr_ratio: 0.05
+  grad_clip_norm: 1.0
+  early_stop_patience: 12
+  point_loss_weight: 1.0
+  velocity_loss_weight: 0.2
+  uncertainty_loss_weight: 0.0
+  tensorboard: false
+  amp: true
+  device: cuda:0
+  output_dir: ./outputs/train_runs

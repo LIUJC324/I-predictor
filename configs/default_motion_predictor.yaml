@@ -1,28 +1,45 @@
+# 默认训练基线：Transformer 时序编码 + 空间/质量门控 + 轨迹头（仅 v2，与旧 checkpoint 不兼容）。
 project_name: i_predictor_motion_prediction
 seed: 42
 
 data:
-  samples_path: ./datasets/motion_samples/train_samples.jsonl
+  samples_path: ./datasets/motion_samples/kitti_train_samples.jsonl
   val_ratio: 0.2
+  split_mode: by_session
   spatial_size: 32
   spatial_channels: 6
+  motion_dt: 0.1
+  log_constant_velocity_baseline: true
 
 model:
+  architecture: transformer_fusion
   state_dim: 10
   quality_dim: 6
   error_dim: 4
-  hidden_dim: 64
+  hidden_dim: 128
   future_steps: 5
   spatial_channels: 6
+  transformer_layers: 3
+  transformer_heads: 8
+  transformer_ff_dim: 512
+  dropout: 0.1
+  max_history_len: 32
 
 train:
-  epochs: 20
-  batch_size: 8
+  epochs: 30
+  batch_size: 16
   num_workers: 0
-  lr: 0.001
+  lr: 0.0003
   weight_decay: 0.0001
   point_loss_weight: 1.0
   velocity_loss_weight: 0.2
   uncertainty_loss_weight: 0.0
-  device: cpu
+  lr_scheduler: cosine
+  warmup_epochs: 2
+  min_lr_ratio: 0.1
+  grad_clip_norm: 1.0
+  early_stop_patience: 0
+  tensorboard: false
+  amp: true
+  device: auto
   output_dir: ./outputs/train_runs

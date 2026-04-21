@@ -1,0 +1,35 @@
+# 固定 val_sessions（kfold）的 KITTI 评测口径；checkpoint 路径请换为你本地新训的 `outputs/train_runs/run_*/best.pt`。
+# eval: py -3 scripts/eval_motion_predictor.py --config configs/regression/kitti_eval_run_20260416_173002.yaml --checkpoint outputs/train_runs/run_20260420_234823/best.pt --device auto
+project_name: regression_eval_kitti_run_20260416_173002
+seed: 42
+
+data:
+  samples_path: ./datasets/motion_samples/kitti_train_samples.jsonl
+  val_ratio: 0.2
+  split_mode: by_session
+  val_sessions: ["0002", "0003", "0009", "0012"]
+  spatial_size: 32
+  spatial_channels: 6
+  motion_dt: 0.1
+  log_constant_velocity_baseline: true
+
+model:
+  architecture: transformer_fusion
+  state_dim: 10
+  quality_dim: 6
+  error_dim: 4
+  hidden_dim: 128
+  future_steps: 5
+  spatial_channels: 6
+  transformer_layers: 3
+  transformer_heads: 8
+  transformer_ff_dim: 512
+  dropout: 0.1
+  max_history_len: 32
+
+train:
+  batch_size: 32
+  num_workers: 0
+  amp: true
+  device: auto
+  output_dir: ./outputs/train_runs

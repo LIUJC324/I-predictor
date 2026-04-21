@@ -25,12 +25,52 @@ def _iou(box_a: List[float], box_b: List[float]) -> float:
     return inter_area / max(union, 1e-6)
 
 
-def _quality_features(item: DetectionObservation) -> Dict[str, float]:
+def _intersection_area(box_a: List[float], box_b: List[float]) -> float:
+    ax1, ay1, ax2, ay2 = [float(v) for v in box_a[:4]]
+    bx1, by1, bx2, by2 = [float(v) for v in box_b[:4]]
+    inter_x1 = max(ax1, bx1)
+    inter_y1 = max(ay1, by1)
+    inter_x2 = min(ax2, bx2)
+    inter_y2 = min(ay2, by2)
+    inter_w = max(0.0, inter_x2 - inter_x1)
+    inter_h = max(0.0, inter_y2 - inter_y1)
+    return inter_w * inter_h
+
+
+def _bbox_area(box: List[float]) -> float:
+    x1, y1, x2, y2 = [float(v) for v in box[:4]]
+    return max(0.0, x2 - x1) * max(0.0, y2 - y1)
+
+
+def _crowding_overlap_ratio(detections: List[DetectionObservation], idx: int) -> float:
+    """Share of this bbox area covered by intersections with other detections (proxy for crowd / partial overlap)."""
+    if idx < 0 or idx >= len(detections) or len(detections) <= 1:
+        return 0.0
+    box = detections[idx].bbox
+    area = _bbox_area(box)
+    if area <= 1e-6:
+        return 0.0
+    total_inter = 0.0
+    for j, other in enumerate(detections):
+        if j == idx:
+            continue
+        total_inter += _intersection_area(box, other.bbox)
+    return float(min(1.0, total_inter / area))
+
+
+def _quality_features(
+    item: DetectionObservation,
+    *,
+    frame_overlap_proxy: float = 0.0,
+    track_miss_streak_ratio: float = 0.0,
+) -> Dict[str, float]:
+    from_detector = float(item.occlusion_score or 0.0)
+    occ = max(from_detector, float(frame_overlap_proxy), float(track_miss_streak_ratio))
     quality = {
         "confidence": float(item.confidence),
         "rgb_brightness": float(item.rgb_brightness or 0.0),
         "thermal_contrast": float(item.thermal_contrast or 0.0),
-        "occlusion_score": float(item.occlusion_score or 0.0),
+        "occlusion_score": occ,
     }
     quality["modality_quality"] = 0.5 * quality["rgb_brightness"] + 0.5 * quality["thermal_contrast"]
     return quality
@@ -89,6 +129,7 @@ class SimpleTrackManager:
 
     def update(self, frame: FrameDetections) -> List[TrackObservation]:
         detections = list(frame.detections)
+        crowding = [_crowding_overlap_ratio(detections, i) for i in range(len(detections))]
         active_ids = set(self._tracks)
         matches = self._associate(detections)
         observations: List[TrackObservation] = []
@@ -100,7 +141,9 @@ class SimpleTrackManager:
             matched_detection_ids.add(detection_index)
             track = self._tracks[track_id]
             detection = detections[detection_index]
-            observation = self._build_observation(track, detection, frame)
+            overlap_proxy = crowding[detection_index] if crowding else 0.0
+            miss_ratio = min(1.0, float(track.missed_frames) / float(max(1, self.max_missed_frames)))
+            observation = self._build_observation(track, detection, frame, overlap_proxy, miss_ratio)
             track.append(observation, max_history=self.max_history)
             observations.append(observation)
 
@@ -108,7 +151,8 @@ class SimpleTrackManager:
             if idx in matched_detection_ids:
                 continue
             track_id = self._allocate_track_id()
-            observation = self._build_new_observation(track_id, detection, frame)
+            overlap_proxy = crowding[idx] if crowding else 0.0
+            observation = self._build_new_observation(track_id, detection, frame, overlap_proxy)
             track = TrackState(
                 track_id=track_id,
                 class_id=observation.class_id,
@@ -172,6 +216,7 @@ class SimpleTrackManager:
         track_id: int,
         detection: DetectionObservation,
         frame: FrameDetections,
+        frame_overlap_proxy: float,
     ) -> TrackObservation:
         return TrackObservation(
             track_id=track_id,
@@ -188,7 +233,11 @@ class SimpleTrackManager:
             class_id=int(detection.class_id),
             class_name=detection.class_name,
             bbox=list(detection.bbox),
-            quality=_quality_features(detection),
+            quality=_quality_features(
+                detection,
+                frame_overlap_proxy=frame_overlap_proxy,
+                track_miss_streak_ratio=0.0,
+            ),
         )
 
     def _build_observation(
@@ -196,6 +245,8 @@ class SimpleTrackManager:
         track: TrackState,
         detection: DetectionObservation,
         frame: FrameDetections,
+        frame_overlap_proxy: float,
+        track_miss_streak_ratio: float,
     ) -> TrackObservation:
         center_x = float(detection.center_x or 0.0)
         center_y = float(detection.center_y or 0.0)
@@ -218,5 +269,9 @@ class SimpleTrackManager:
             class_id=int(detection.class_id),
             class_name=detection.class_name,
             bbox=list(detection.bbox),
-            quality=_quality_features(detection),
+            quality=_quality_features(
+                detection,
+                frame_overlap_proxy=frame_overlap_proxy,
+                track_miss_streak_ratio=track_miss_streak_ratio,
+            ),
         )
