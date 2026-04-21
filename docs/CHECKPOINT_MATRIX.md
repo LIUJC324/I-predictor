@@ -24,7 +24,7 @@
 4. **脚本**：`scripts/generate_model_effect_video.py`；`--spatial-source`、`--velocity-smooth` 一致。  
 5. **AV2 权重时**：固定 `--agent-centric-local-scale`（默认 20 或你标定的值），并在笔记中记录。
 
-产出：输出 mp4 路径 + 时间戳 + 所用命令行，便于回归。成片默认目录见仓库根目录 **`effect_videos/`**。
+产出：输出 mp4 路径 + 时间戳 + 所用命令行，便于回归。成片默认目录为 **`outputs/effect_videos/`**（与 `outputs/train_runs/` 并列，同属 `outputs/`）。
 
 ---
 

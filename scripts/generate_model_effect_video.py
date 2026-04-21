@@ -18,14 +18,15 @@ from src.prediction.models import build_motion_predictor
 from src.tracking.tracker import SimpleTrackManager
 
 
-EFFECT_VIDEOS_DIR = PROJECT_ROOT / "effect_videos"
+# 与训练/评测产物一致：成片默认落在 outputs/ 下（整目录通常 .gitignore）
+EFFECT_VIDEOS_DIR = PROJECT_ROOT / "outputs" / "effect_videos"
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Render i-predictor trajectory effects on a raw traffic video. "
-            "Default output: effect_videos/<input_stem>__<checkpoint_parent_dir>.mp4. "
+            "Default output: outputs/effect_videos/<input_stem>__<checkpoint_parent_dir>.mp4. "
             "Prefer real-time / normal-speed footage (avoid timelapse or 'fast motion' stock clips): "
             "targets need enough consecutive frames to fill --history-size before polylines appear."
         ),
@@ -35,7 +36,7 @@ def parse_args() -> argparse.Namespace:
         "--output",
         type=Path,
         default=None,
-        help=f"Output mp4 path. If omitted, writes under {EFFECT_VIDEOS_DIR.name}/ as <video_stem>__<run_dir>.mp4.",
+        help="Output mp4 path. If omitted, writes under outputs/effect_videos/ as <video_stem>__<run_dir>.mp4.",
     )
     parser.add_argument(
         "--checkpoint",

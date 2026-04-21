@@ -136,4 +136,4 @@
 
 ## 历史记录（原「截至 2026-04-15」条目归档）
 
-早期里程碑（目录初始化、骨架、首轮训练入口等）已完成；当前进度以 **`PLANNING.md` §2 现状快照** 与 **`MODEL_SYSTEM_ARCHITECTURE.md`** 为准。原「下一步：真实样本、第一轮训练、对接可视化」已部分由 AV2/KITTI/MOT 链路与 `outputs/train_runs/`、`effect_videos/` 等产物覆盖，剩余差距见 **`PLANNING.md` §3**。
+早期里程碑（目录初始化、骨架、首轮训练入口等）已完成；当前进度以 **`PLANNING.md` §2 现状快照** 与 **`MODEL_SYSTEM_ARCHITECTURE.md`** 为准。原「下一步：真实样本、第一轮训练、对接可视化」已部分由 AV2/KITTI/MOT 链路与 `outputs/train_runs/`、`outputs/effect_videos/` 等产物覆盖，剩余差距见 **`PLANNING.md` §3**。
