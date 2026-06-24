@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import urllib.request
@@ -25,6 +26,9 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+YOLO_CONFIG_DIR = PROJECT_ROOT / "outputs" / "runtime" / "ultralytics"
+YOLO_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("YOLO_CONFIG_DIR", str(YOLO_CONFIG_DIR))
 
 # Mixkit「Traffic on a rainy night」720p 直链；页面与许可说明见 CHECKPOINT_MATRIX / 仓库文档。
 DEFAULT_VIDEO_URL = "https://assets.mixkit.co/videos/4331/4331-720.mp4"
@@ -53,7 +57,20 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--yolo-model", type=str, default="yolo11n.pt", help="Ultralytics YOLO weights.")
     p.add_argument("--device", type=str, default="cpu", help="YOLO predict device (cpu recommended for portability).")
     p.add_argument("--conf", type=float, default=0.35, help="YOLO confidence threshold.")
+    p.add_argument("--min-bbox-area-ratio", type=float, default=0.0, help="Drop YOLO boxes smaller than this frame-area ratio.")
+    p.add_argument("--max-bbox-area-ratio", type=float, default=1.0, help="Drop YOLO boxes larger than this frame-area ratio.")
     p.add_argument("--max-frames", type=int, default=450, help="Max frames to scan from video.")
+    p.add_argument("--history", type=int, default=8, help="History length for generated motion samples.")
+    p.add_argument("--future", type=int, default=5, help="Future length for generated motion samples.")
+    p.add_argument("--tracker-iou-threshold", type=float, default=0.3, help="Simple tracker IoU threshold.")
+    p.add_argument("--max-missed-frames", type=int, default=6, help="Simple tracker max missed frames.")
+    p.add_argument("--min-track-age", type=int, default=1, help="Drop samples whose last history point is younger than this track age.")
+    p.add_argument(
+        "--max-velocity-delta-norm",
+        type=float,
+        default=0.0,
+        help="Drop samples whose last history velocity jump exceeds this px/s threshold; <=0 disables.",
+    )
     p.add_argument("--session-id", type=str, default="mixkit_traffic_4331", help="session_id for all rows (random split ok).")
     p.add_argument("--skip-train", action="store_true", help="Only build JSONL + motion samples; do not run train_motion_predictor.")
     p.add_argument("--epochs", type=int, default=12, help="Finetune epochs when not --skip-train.")
@@ -74,6 +91,12 @@ def download_file(url: str, dest: Path) -> None:
         out.write(resp.read())
 
 
+def bbox_area_ratio(bbox: list[float], width: int, height: int) -> float:
+    x1, y1, x2, y2 = [float(v) for v in bbox[:4]]
+    area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+    return area / max(1.0, float(width) * float(height))
+
+
 def run_yolo_jsonl(
     *,
     video_path: Path,
@@ -82,6 +105,8 @@ def run_yolo_jsonl(
     yolo_model: str,
     device: str,
     conf: float,
+    min_bbox_area_ratio: float,
+    max_bbox_area_ratio: float,
     max_frames: int,
 ) -> dict:
     import cv2
@@ -101,6 +126,9 @@ def run_yolo_jsonl(
     yolo_jsonl.parent.mkdir(parents=True, exist_ok=True)
     n_frames = 0
     n_dets = 0
+    raw_dets = 0
+    filtered_tiny = 0
+    filtered_large = 0
 
     with yolo_jsonl.open("w", encoding="utf-8") as fp:
         frame_idx = 0
@@ -116,12 +144,21 @@ def run_yolo_jsonl(
                 if name not in TRACKABLE:
                     continue
                 xyxy = [float(v) for v in box.xyxy[0].tolist()]
+                raw_dets += 1
+                area_ratio = bbox_area_ratio(xyxy, w, h)
+                if area_ratio < float(min_bbox_area_ratio):
+                    filtered_tiny += 1
+                    continue
+                if area_ratio > float(max_bbox_area_ratio):
+                    filtered_large += 1
+                    continue
                 detections.append(
                     {
                         "bbox": xyxy,
                         "confidence": float(box.conf.item()),
                         "class_id": cid,
                         "class_name": name,
+                        "bbox_area_ratio": area_ratio,
                     }
                 )
             row = {
@@ -140,10 +177,35 @@ def run_yolo_jsonl(
             frame_idx += 1
 
     cap.release()
-    return {"num_frames": n_frames, "num_detections_total": n_dets, "fps": fps, "width": w, "height": h}
+    return {
+        "num_frames": n_frames,
+        "num_detections_raw_trackable": raw_dets,
+        "num_detections_total": n_dets,
+        "filtered_tiny_bbox": filtered_tiny,
+        "filtered_large_bbox": filtered_large,
+        "fps": fps,
+        "width": w,
+        "height": h,
+    }
 
 
-def run_prepare(yolo_jsonl: Path, frames_jsonl: Path, samples_jsonl: Path, fps: float, width: int, height: int) -> None:
+def run_prepare(
+    yolo_jsonl: Path,
+    frames_jsonl: Path,
+    samples_jsonl: Path,
+    fps: float,
+    width: int,
+    height: int,
+    min_confidence: float,
+    history: int,
+    future: int,
+    tracker_iou_threshold: float,
+    max_missed_frames: int,
+    min_bbox_area_ratio: float,
+    max_bbox_area_ratio: float,
+    min_track_age: int,
+    max_velocity_delta_norm: float,
+) -> None:
     cmd = [
         sys.executable,
         str(PROJECT_ROOT / "scripts" / "prepare_motion_samples_from_yolo.py"),
@@ -165,14 +227,24 @@ def run_prepare(yolo_jsonl: Path, frames_jsonl: Path, samples_jsonl: Path, fps: 
         "yolo11n",
         "--default-source-type",
         "public_video",
+        "--min-confidence",
+        str(min_confidence),
         "--history",
-        "8",
+        str(history),
         "--future",
-        "5",
+        str(future),
         "--iou-threshold",
-        "0.3",
+        str(tracker_iou_threshold),
         "--max-missed-frames",
-        "6",
+        str(max_missed_frames),
+        "--min-bbox-area-ratio",
+        str(min_bbox_area_ratio),
+        "--max-bbox-area-ratio",
+        str(max_bbox_area_ratio),
+        "--min-track-age",
+        str(min_track_age),
+        "--max-velocity-delta-norm",
+        str(max_velocity_delta_norm),
     ]
     print(json.dumps({"type": "subprocess", "cmd": cmd}, ensure_ascii=False))
     subprocess.run(cmd, check=True, cwd=str(PROJECT_ROOT))
@@ -185,6 +257,7 @@ def write_train_config(
     motion_dt: float,
     init_checkpoint: Path | None,
     epochs: int,
+    future_steps: int,
 ) -> None:
     resume_line = ""
     if init_checkpoint is not None:
@@ -202,6 +275,7 @@ data:
   spatial_size: 32
   spatial_channels: 6
   motion_dt: {motion_dt}
+  quality_feature_schema: legacy_v1
   log_constant_velocity_baseline: true
 
 model:
@@ -210,7 +284,7 @@ model:
   quality_dim: 6
   error_dim: 4
   hidden_dim: 128
-  future_steps: 5
+  future_steps: {future_steps}
   spatial_channels: 6
   transformer_layers: 3
   transformer_heads: 8
@@ -270,6 +344,8 @@ def main() -> None:
         yolo_model=args.yolo_model,
         device=args.device,
         conf=args.conf,
+        min_bbox_area_ratio=args.min_bbox_area_ratio,
+        max_bbox_area_ratio=args.max_bbox_area_ratio,
         max_frames=args.max_frames,
     )
     if stats["num_frames"] < 3:
@@ -282,6 +358,15 @@ def main() -> None:
         fps=float(stats["fps"]),
         width=int(stats["width"]),
         height=int(stats["height"]),
+        min_confidence=float(args.conf),
+        history=int(args.history),
+        future=int(args.future),
+        tracker_iou_threshold=float(args.tracker_iou_threshold),
+        max_missed_frames=int(args.max_missed_frames),
+        min_bbox_area_ratio=float(args.min_bbox_area_ratio),
+        max_bbox_area_ratio=float(args.max_bbox_area_ratio),
+        min_track_age=int(args.min_track_age),
+        max_velocity_delta_norm=float(args.max_velocity_delta_norm),
     )
 
     motion_dt = round(1.0 / max(float(stats["fps"]), 1.0), 4)
@@ -294,6 +379,7 @@ def main() -> None:
         motion_dt=motion_dt,
         init_checkpoint=args.init_checkpoint.resolve() if args.init_checkpoint is not None else None,
         epochs=int(args.epochs),
+        future_steps=int(args.future),
     )
 
     summary = {
@@ -305,6 +391,17 @@ def main() -> None:
         "train_config": str(cfg_path),
         "stats": stats,
         "motion_dt": motion_dt,
+        "history": int(args.history),
+        "future": int(args.future),
+        "tracker_iou_threshold": float(args.tracker_iou_threshold),
+        "max_missed_frames": int(args.max_missed_frames),
+        "filters": {
+            "min_confidence": float(args.conf),
+            "min_bbox_area_ratio": float(args.min_bbox_area_ratio),
+            "max_bbox_area_ratio": float(args.max_bbox_area_ratio),
+            "min_track_age": int(args.min_track_age),
+            "max_velocity_delta_norm": float(args.max_velocity_delta_norm),
+        },
         "source_note": str(note_path),
     }
     print(json.dumps(summary, ensure_ascii=False, indent=2))

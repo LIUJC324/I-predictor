@@ -30,6 +30,18 @@ QUALITY_FEATURES = (
     "speed_norm",
 )
 
+QUALITY_FEATURE_SCHEMAS = {
+    "legacy_v1": QUALITY_FEATURES,
+    "diagnostic_v2": (
+        "confidence",
+        "occlusion_score",
+        "track_age_norm",
+        "track_miss_streak_ratio",
+        "crowding_overlap",
+        "velocity_smoothness",
+    ),
+}
+
 
 def _safe_float(value) -> float:
     if value is None:
@@ -39,6 +51,14 @@ def _safe_float(value) -> float:
 
 def _quality_value(quality: Dict, key: str) -> float:
     return _safe_float(quality.get(key, 0.0))
+
+
+def _normalize_quality_schema(schema: str | None) -> str:
+    normalized = (schema or "legacy_v1").strip().lower()
+    if normalized not in QUALITY_FEATURE_SCHEMAS:
+        known = ", ".join(sorted(QUALITY_FEATURE_SCHEMAS))
+        raise ValueError(f"Unknown quality_feature_schema={schema!r}; expected one of: {known}")
+    return normalized
 
 
 def _agent_centric_history_future(history: List[Dict], future: List[Dict]) -> Tuple[List[Dict], List[Dict]]:
@@ -88,6 +108,7 @@ class MotionPredictionDataset(Dataset):
         max_samples: Optional[int] = None,
         max_samples_seed: int = 0,
         agent_centric: bool = False,
+        quality_feature_schema: str = "legacy_v1",
     ) -> None:
         self.sample_path = Path(sample_path)
         self.spatial_size = int(spatial_size)
@@ -97,6 +118,7 @@ class MotionPredictionDataset(Dataset):
         )
         self.max_samples_seed = int(max_samples_seed)
         self.agent_centric = bool(agent_centric)
+        self.quality_feature_schema = _normalize_quality_schema(quality_feature_schema)
         self.source_total_jsonl_rows = 0
         self.samples = self._load_samples()
         if not self.samples:
@@ -169,14 +191,22 @@ class MotionPredictionDataset(Dataset):
         last = history[-1]
         quality = last.get("quality", {})
         speed_norm = (abs(_safe_float(last.get("velocity_x"))) ** 2 + abs(_safe_float(last.get("velocity_y"))) ** 2) ** 0.5
-        features = [
-            _quality_value(quality, "confidence"),
-            _quality_value(quality, "rgb_brightness"),
-            _quality_value(quality, "thermal_contrast"),
-            _quality_value(quality, "occlusion_score"),
-            _quality_value(quality, "modality_quality"),
-            speed_norm,
-        ]
+        velocity_smoothness = (
+            _quality_value(quality, "velocity_smoothness")
+            if "velocity_smoothness" in quality
+            else 1.0 / (1.0 + speed_norm)
+        )
+        fallback = {
+            "confidence": _safe_float(last.get("confidence")),
+            "speed_norm": speed_norm,
+            "velocity_smoothness": velocity_smoothness,
+        }
+        features = []
+        for key in QUALITY_FEATURE_SCHEMAS[self.quality_feature_schema]:
+            if key in fallback:
+                features.append(float(fallback[key]))
+            else:
+                features.append(_quality_value(quality, key))
         return torch.tensor(features, dtype=torch.float32)
 
     def _encode_recent_error(self, sample: Dict) -> torch.Tensor:

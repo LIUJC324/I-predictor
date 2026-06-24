@@ -1,16 +1,31 @@
-# Scripts
+# Scripts Index
 
-计划新增脚本：
+Run scripts from the repository root.
 
-- `build_motion_prediction_dataset.py`
-- `train_motion_predictor.py`
-- `demo_motion_predictor.py`
-- `export_motion_predictor.py`
+## Current Diagnostic Loop
 
-当前已实现：
+- `smoke_test_pipeline.py`: minimal frame -> tracker -> sample -> model-forward smoke test.
+- `build_diagnostic_set.py`: rebuild the fixed public-video diagnostic set.
+- `audit_prediction_artifacts.py`: check diagnostic artifacts, checkpoints, horizon, and coordinate-domain assumptions.
+- `run_baseline_comparison.py`: compare model metrics with constant-velocity baseline.
+- `render_diagnostic_ab_videos.py`: render history, constant velocity, KITTI checkpoint, and target-domain checkpoint into one A/B video.
 
-- `build_motion_prediction_dataset.py`
-- `convert_rgbt_results_to_motion_jsonl.py`
-- `prepare_motion_samples_from_rgbt.py`
-- `train_motion_predictor.py`
-- `demo_motion_predictor.py`
+## Data Conversion
+
+- `convert_yolo_results_to_motion_jsonl.py`: YOLO output to standardized frame JSONL.
+- `prepare_motion_samples_from_yolo.py`: YOLO output to frame JSONL and motion samples.
+- `convert_rgbt_results_to_motion_jsonl.py`: RGBT detector output to standardized frame JSONL.
+- `prepare_motion_samples_from_rgbt.py`: RGBT output to frame JSONL and motion samples.
+- `convert_kitti_tracking_labels_to_yolo_jsonl.py`: KITTI tracking labels to YOLO-style rows.
+- `build_motion_prediction_dataset.py`: frame-level detections to motion samples.
+- `rebuild_motion_samples_from_frames.py`: rebuild samples from existing `frames.jsonl`.
+- `merge_motion_samples_jsonl.py`: merge multiple sample JSONL files.
+
+## Training, Evaluation, And Display
+
+- `train_motion_predictor.py`: train or finetune from YAML config.
+- `eval_motion_predictor.py`: evaluate a checkpoint with ADE/FDE and constant-velocity metrics.
+- `demo_motion_predictor.py`: run a single sample through the model.
+- `generate_model_effect_video.py`: render one checkpoint on one raw video.
+- `public_video_to_motion_finetune.py`: convert one public video to pseudo labels and optional finetune config/run.
+- `build_mixkit_open_video_pack.py`: batch-build the current Mixkit public-video pack.

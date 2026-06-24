@@ -72,6 +72,7 @@ def main() -> None:
         spatial_size = int(data_cfg.get("spatial_size", 32))
         spatial_channels = int(data_cfg.get("spatial_channels", 6))
         agent_centric = bool(data_cfg.get("agent_centric", False))
+        quality_feature_schema = str(data_cfg.get("quality_feature_schema", "legacy_v1"))
         seed = int(cfg.get("seed", 42))
         max_val_n = _parse_max_samples_cap(data_cfg.get("max_samples_val"))
         val_set = MotionPredictionDataset(
@@ -81,6 +82,7 @@ def main() -> None:
             max_samples=max_val_n,
             max_samples_seed=seed,
             agent_centric=agent_centric,
+            quality_feature_schema=quality_feature_schema,
         )
     else:
         train_set, val_set, _subset = build_train_val_datasets(torch=torch, cfg=cfg)

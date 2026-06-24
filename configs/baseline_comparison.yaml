@@ -1,0 +1,23 @@
+# Fixed model-vs-constant-velocity comparison runs.
+# Run with:
+#   python scripts/run_baseline_comparison.py --config configs/baseline_comparison.yaml
+output:
+  json: outputs/diagnostics/baseline_comparison.json
+  markdown: outputs/diagnostics/baseline_comparison.md
+
+runs:
+  - label: kitti_v2_current
+    domain: kitti_pixel
+    config: configs/regression/kitti_eval_run_20260416_173002.yaml
+    checkpoint: outputs/train_runs/run_20260420_234823/best.pt
+    expected_coordinate_frame: pixel
+    expected_agent_centric: false
+    notes: "Current reproducible KITTI pixel-domain checkpoint."
+
+  - label: target_domain_finetune
+    domain: public_video_pixel
+    config: configs/target_domain_finetune.yaml
+    checkpoint: outputs/train_runs/run_20260624_010107/best.pt
+    expected_coordinate_frame: pixel
+    expected_agent_centric: false
+    notes: "Target-domain public-video finetune from KITTI-v2 current checkpoint."

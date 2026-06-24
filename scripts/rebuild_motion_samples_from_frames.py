@@ -34,10 +34,19 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--input", type=Path, required=True, help="Input frames JSONL (FrameDetections per line).")
     p.add_argument("--output", type=Path, required=True, help="Output motion_samples.jsonl path.")
     p.add_argument("--min-confidence", type=float, default=0.0, help="Drop detections below this confidence.")
+    p.add_argument("--min-bbox-area-ratio", type=float, default=0.0, help="Drop detections smaller than this frame-area ratio.")
+    p.add_argument("--max-bbox-area-ratio", type=float, default=1.0, help="Drop detections larger than this frame-area ratio.")
     p.add_argument("--history", type=int, default=8, help="History length per sample.")
     p.add_argument("--future", type=int, default=5, help="Future length per sample.")
     p.add_argument("--iou-threshold", type=float, default=0.3, help="Tracker association IoU threshold.")
     p.add_argument("--max-missed-frames", type=int, default=6, help="Tracker max consecutive misses.")
+    p.add_argument("--min-track-age", type=int, default=1, help="Drop samples whose last history point is younger than this track age.")
+    p.add_argument(
+        "--max-velocity-delta-norm",
+        type=float,
+        default=0.0,
+        help="Drop samples whose last history velocity jump exceeds this px/s threshold; <=0 disables.",
+    )
     return p.parse_args()
 
 
@@ -48,7 +57,12 @@ def main() -> None:
     if not inp.is_file():
         raise FileNotFoundError(f"frames input not found: {inp}")
 
-    frames = load_frames(inp, min_confidence=args.min_confidence)
+    frames = load_frames(
+        inp,
+        min_confidence=args.min_confidence,
+        min_bbox_area_ratio=args.min_bbox_area_ratio,
+        max_bbox_area_ratio=args.max_bbox_area_ratio,
+    )
     frames_by_session = group_by_session(frames)
     samples = build_samples(
         frames_by_session=frames_by_session,
@@ -56,6 +70,9 @@ def main() -> None:
         future_size=args.future,
         iou_threshold=args.iou_threshold,
         max_missed_frames=args.max_missed_frames,
+        min_track_age=args.min_track_age,
+        max_bbox_area_ratio=args.max_bbox_area_ratio,
+        max_velocity_delta_norm=args.max_velocity_delta_norm,
     )
     save_samples(out, samples)
     print(
@@ -71,6 +88,11 @@ def main() -> None:
                 "future": args.future,
                 "iou_threshold": args.iou_threshold,
                 "max_missed_frames": args.max_missed_frames,
+                "min_confidence": args.min_confidence,
+                "min_bbox_area_ratio": args.min_bbox_area_ratio,
+                "max_bbox_area_ratio": args.max_bbox_area_ratio,
+                "min_track_age": args.min_track_age,
+                "max_velocity_delta_norm": args.max_velocity_delta_norm,
             },
             ensure_ascii=False,
         )

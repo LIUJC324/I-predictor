@@ -87,6 +87,7 @@ data:
   spatial_size: 32
   spatial_channels: 6
   motion_dt: 0.1
+  quality_feature_schema: legacy_v1
   log_constant_velocity_baseline: true
 
 model:
@@ -240,6 +241,7 @@ data:
   spatial_size: 32
   spatial_channels: 6
   motion_dt: 0.1
+  quality_feature_schema: legacy_v1
   log_constant_velocity_baseline: true
 
 model:

@@ -1,12 +1,21 @@
-# Configs
+# Configs Index
 
-这里放：
+Current configs are intentionally limited to the active display and regression workflow.
 
-- 训练配置
-- 推理配置
-- demo 配置
-- 与 `rgbt_uav_detection` 的对接配置
+## Core
 
-当前已实现：
+- `default_motion_predictor.yaml`: minimal default training config.
+- `kitti_motion_predictor.yaml`: KITTI pixel-domain training config.
+- `target_domain_finetune.yaml`: current public-video target-domain finetune config.
 
-- `default_motion_predictor.yaml`
+## Diagnostics And Regression
+
+- `diagnostic_set.yaml`: fixed public-video diagnostic clips, filters, checkpoints, and output paths.
+- `baseline_comparison.yaml`: fixed model-vs-constant-velocity comparison runs.
+- `regression/kitti_eval_run_20260416_173002.yaml`: KITTI checkpoint regression eval config.
+
+## Examples
+
+- `yolo_field_mapping.example.json`: example field mapping for arbitrary YOLO JSON/JSONL outputs.
+
+Historical AV2, MOT17, and multi-run KITTI ablation configs were removed to keep the repository focused on the current Dachuang demo workflow.

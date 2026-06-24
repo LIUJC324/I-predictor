@@ -1,6 +1,7 @@
-# Mixkit 合并包（含 tracker 遮挡代理）— 与旧 GRU 权重不兼容；请从零训练本配置。
-# 数据：merged_motion_samples_occlproxy.jsonl（见 scripts/rebuild_motion_samples_from_frames.py）
-project_name: i_predictor_open_mixkit_occlproxy_finetune
+# Target-domain public-video finetune template for current v2 TransformerFusionPredictor.
+# Build/rebuild the source samples first, then run:
+#   python scripts/train_motion_predictor.py --config configs/target_domain_finetune.yaml --reinit-schedule
+project_name: i_predictor_public_video_target_finetune_v2
 seed: 42
 
 data:
@@ -10,6 +11,7 @@ data:
   spatial_size: 32
   spatial_channels: 6
   motion_dt: 0.1
+  quality_feature_schema: legacy_v1
   log_constant_velocity_baseline: true
 
 model:
@@ -27,7 +29,7 @@ model:
   max_history_len: 32
 
 train:
-  epochs: 20
+  epochs: 12
   batch_size: 16
   num_workers: 0
   lr: 0.00005
@@ -36,11 +38,12 @@ train:
   velocity_loss_weight: 0.2
   uncertainty_loss_weight: 0.0
   lr_scheduler: cosine
-  warmup_epochs: 2
+  warmup_epochs: 1
   min_lr_ratio: 0.1
   grad_clip_norm: 1.0
   early_stop_patience: 0
   tensorboard: false
   amp: true
   device: auto
+  resume_from: outputs/train_runs/run_20260420_234823/best.pt
   output_dir: ./outputs/train_runs

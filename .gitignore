@@ -6,10 +6,18 @@ __pycache__/
 .mypy_cache/
 .DS_Store
 
+.codex/
+Ultralytics/
+runs/
+*.pt
+*.pth
+
 outputs/
-# 历史：根目录 effect_videos（新成片请用 outputs/effect_videos/，见 generate_model_effect_video）
+
+# Legacy root-level effect videos are ignored; current renders live under outputs/effect_videos/.
 /effect_videos/*
 !/effect_videos/.gitkeep
+
 datasets/
 weights/
 checkpoints/

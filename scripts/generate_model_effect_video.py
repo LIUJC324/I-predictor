@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
+import os
 import sys
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
@@ -12,6 +14,9 @@ import numpy as np
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+YOLO_CONFIG_DIR = PROJECT_ROOT / "outputs" / "runtime" / "ultralytics"
+YOLO_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("YOLO_CONFIG_DIR", str(YOLO_CONFIG_DIR))
 
 from src.data.structures import DetectionObservation, FrameDetections, TrackObservation
 from src.prediction.models import build_motion_predictor
@@ -53,6 +58,15 @@ def parse_args() -> argparse.Namespace:
         help="YOLO inference device (cpu/cuda/cuda:0). Use cpu when torchvision CUDA ops are unavailable.",
     )
     parser.add_argument("--conf-thres", type=float, default=0.35, help="YOLO confidence threshold.")
+    parser.add_argument("--min-bbox-area-ratio", type=float, default=0.00002, help="Drop detections smaller than this frame-area ratio.")
+    parser.add_argument("--max-bbox-area-ratio", type=float, default=0.18, help="Do not draw predictions for boxes larger than this frame-area ratio.")
+    parser.add_argument("--min-track-age-for-pred", type=int, default=8, help="Minimum track age before drawing prediction lines.")
+    parser.add_argument(
+        "--max-velocity-delta-norm",
+        type=float,
+        default=2500.0,
+        help="Do not draw predictions when the last velocity jump exceeds this px/s threshold; <=0 disables.",
+    )
     parser.add_argument("--tracker-iou-thres", type=float, default=0.25, help="IoU threshold for simple tracker.")
     parser.add_argument("--history-size", type=int, default=8, help="History length for predictor input.")
     parser.add_argument("--max-frames", type=int, default=600, help="Maximum frames to render.")
@@ -91,6 +105,12 @@ def parse_args() -> argparse.Namespace:
         default=20.0,
         help="When checkpoint data.agent_centric is true: scale ego-frame pred (meters) before mapping to pixels so overlays are visible (tune per scene / resolution).",
     )
+    parser.add_argument(
+        "--diagnostics-output",
+        type=Path,
+        default=None,
+        help="Optional JSON diagnostics path. Default is output path with .diagnostics.json suffix.",
+    )
     return parser.parse_args()
 
 
@@ -114,6 +134,12 @@ def color_for_track(track_id: int) -> Tuple[int, int, int]:
     rng = np.random.default_rng(track_id * 97 + 13)
     color = rng.integers(low=40, high=255, size=3, dtype=np.int32)
     return int(color[0]), int(color[1]), int(color[2])
+
+
+def bbox_area_ratio(bbox: List[float], width: int, height: int) -> float:
+    x1, y1, x2, y2 = [float(v) for v in bbox[:4]]
+    area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+    return area / max(1.0, float(width) * float(height))
 
 
 def _track_observation_to_row_dict(obs: TrackObservation) -> Dict:
@@ -203,18 +229,32 @@ def encode_quality_features(
     torch,
     last: TrackObservation,
     velocity_xy: Tuple[float, float] | None = None,
+    schema: str = "legacy_v1",
 ) -> object:
     quality = last.quality or {}
     vx, vy = velocity_xy if velocity_xy is not None else (float(last.velocity_x), float(last.velocity_y))
     speed_norm = (vx**2 + vy**2) ** 0.5
-    rows = [
-        float(quality.get("confidence", last.confidence)),
-        float(quality.get("rgb_brightness", 0.0)),
-        float(quality.get("thermal_contrast", 0.0)),
-        float(quality.get("occlusion_score", 0.0)),
-        float(quality.get("modality_quality", 0.0)),
-        float(speed_norm),
-    ]
+    normalized = (schema or "legacy_v1").strip().lower()
+    if normalized == "legacy_v1":
+        rows = [
+            float(quality.get("confidence", last.confidence)),
+            float(quality.get("rgb_brightness", 0.0)),
+            float(quality.get("thermal_contrast", 0.0)),
+            float(quality.get("occlusion_score", 0.0)),
+            float(quality.get("modality_quality", 0.0)),
+            float(speed_norm),
+        ]
+    elif normalized == "diagnostic_v2":
+        rows = [
+            float(quality.get("confidence", last.confidence)),
+            float(quality.get("occlusion_score", 0.0)),
+            float(quality.get("track_age_norm", 0.0)),
+            float(quality.get("track_miss_streak_ratio", 0.0)),
+            float(quality.get("crowding_overlap", 0.0)),
+            float(quality.get("velocity_smoothness", 1.0 / (1.0 + speed_norm))),
+        ]
+    else:
+        raise ValueError(f"Unknown quality_feature_schema={schema!r}")
     return torch.tensor(rows, dtype=torch.float32).unsqueeze(0)
 
 
@@ -321,6 +361,10 @@ def main() -> None:
         args.output = EFFECT_VIDEOS_DIR / f"{vid_tag}__{ckpt_tag}.mp4"
     else:
         args.output = args.output.resolve()
+    if args.diagnostics_output is None:
+        args.diagnostics_output = args.output.with_suffix(".diagnostics.json")
+    else:
+        args.diagnostics_output = args.diagnostics_output.resolve()
 
     device, device_note = resolve_torch_device(torch, args.device)
     checkpoint = torch.load(args.checkpoint.resolve(), map_location="cpu", weights_only=False)
@@ -328,6 +372,7 @@ def main() -> None:
     model_cfg = cfg.get("model", {})
     data_cfg = cfg.get("data", {})
     agent_centric = bool(data_cfg.get("agent_centric", False))
+    quality_feature_schema = str(data_cfg.get("quality_feature_schema", "legacy_v1"))
     future_steps = int(model_cfg.get("future_steps", 5))
     spatial_size = int(data_cfg.get("spatial_size", 32))
     spatial_channels = int(model_cfg.get("spatial_channels", data_cfg.get("spatial_channels", 6)))
@@ -366,6 +411,34 @@ def main() -> None:
         raise RuntimeError(f"Failed to create output video: {args.output}")
 
     rendered = 0
+    unique_track_ids = set()
+    track_max_age: Dict[int, float] = {}
+    track_age_values: List[float] = []
+    max_seen_bbox_area_ratio = 0.0
+    diagnostics = {
+        "input_video": str(args.video),
+        "output_video": str(args.output),
+        "checkpoint": str(args.checkpoint),
+        "filters": {
+            "min_confidence": float(args.conf_thres),
+            "min_bbox_area_ratio": float(args.min_bbox_area_ratio),
+            "max_bbox_area_ratio": float(args.max_bbox_area_ratio),
+            "min_track_age_for_pred": int(args.min_track_age_for_pred),
+            "max_velocity_delta_norm": float(args.max_velocity_delta_norm),
+        },
+        "raw_trackable_detections": 0,
+        "kept_detections": 0,
+        "filtered_tiny_bbox": 0,
+        "near_box_guard_hits": 0,
+        "active_track_observations": 0,
+        "drawn_predictions": 0,
+        "skipped_predictions": {
+            "history_too_short": 0,
+            "track_too_young": 0,
+            "large_bbox": 0,
+            "velocity_jump": 0,
+        },
+    }
     with torch.no_grad():
         while rendered < args.max_frames:
             ok, frame = cap.read()
@@ -385,14 +458,23 @@ def main() -> None:
                 class_name = str(det_result.names.get(class_id, str(class_id))).lower()
                 if class_name not in TRACKABLE_CLASSES:
                     continue
+                diagnostics["raw_trackable_detections"] += 1
+                bbox = [float(v) for v in box.xyxy[0].tolist()]
+                area_ratio = bbox_area_ratio(bbox, width, height)
+                if area_ratio < float(args.min_bbox_area_ratio):
+                    diagnostics["filtered_tiny_bbox"] += 1
+                    continue
+                if area_ratio > float(args.max_bbox_area_ratio):
+                    diagnostics["near_box_guard_hits"] += 1
                 rows.append(
                     {
-                        "bbox": [float(v) for v in box.xyxy[0].tolist()],
+                        "bbox": bbox,
                         "confidence": float(box.conf.item()),
                         "class_id": class_id,
                         "class_name": class_name,
                     }
                 )
+            diagnostics["kept_detections"] += len(rows)
 
             frame_det = build_frame_detections(
                 frame_idx=rendered,
@@ -403,9 +485,54 @@ def main() -> None:
             )
             tracker.update(frame_det)
 
-            for track in tracker.active_tracks().values():
+            active_tracks = tracker.active_tracks()
+            diagnostics["active_track_observations"] += len(active_tracks)
+            for track in active_tracks.values():
                 history = track.recent_observations()
+                if not history:
+                    continue
+                last_observation = history[-1]
+                last_quality = last_observation.quality or {}
+                bbox_ratio = float(last_quality.get("bbox_area_ratio", bbox_area_ratio(last_observation.bbox, width, height)))
+                track_age = float(last_quality.get("track_age", track.age))
+                velocity_delta_norm = float(last_quality.get("velocity_delta_norm", 0.0))
+                unique_track_ids.add(int(track.track_id))
+                track_max_age[int(track.track_id)] = max(track_max_age.get(int(track.track_id), 0.0), track_age)
+                track_age_values.append(track_age)
+                max_seen_bbox_area_ratio = max(max_seen_bbox_area_ratio, bbox_ratio)
+
+                color = color_for_track(last_observation.track_id)
+                x1, y1, x2, y2 = [int(round(v)) for v in last_observation.bbox]
+                muted = bbox_ratio > float(args.max_bbox_area_ratio)
+                draw_color = (120, 120, 120) if muted else color
+                cv2.rectangle(frame, (x1, y1), (x2, y2), draw_color, 2)
+                cv2.putText(
+                    frame,
+                    f"{last_observation.class_name}#{last_observation.track_id}",
+                    (x1, max(14, y1 - 8)),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.55,
+                    draw_color,
+                    2,
+                )
+                history_points = [
+                    (int(round(float(obs.center_x))), int(round(float(obs.center_y))))
+                    for obs in history[-args.history_size :]
+                ]
+                if len(history_points) >= 2:
+                    cv2.polylines(frame, [np.array(history_points, dtype=np.int32)], False, (230, 230, 230), 2, cv2.LINE_AA)
+
                 if len(history) < args.history_size:
+                    diagnostics["skipped_predictions"]["history_too_short"] += 1
+                    continue
+                if track_age < int(args.min_track_age_for_pred):
+                    diagnostics["skipped_predictions"]["track_too_young"] += 1
+                    continue
+                if bbox_ratio > float(args.max_bbox_area_ratio):
+                    diagnostics["skipped_predictions"]["large_bbox"] += 1
+                    continue
+                if args.max_velocity_delta_norm > 0 and velocity_delta_norm > float(args.max_velocity_delta_norm):
+                    diagnostics["skipped_predictions"]["velocity_jump"] += 1
                     continue
                 input_history = history[-args.history_size:]
                 history_states, ego_ref = encode_history_states(
@@ -418,7 +545,10 @@ def main() -> None:
                 vx_smooth = float(history_states[0, -1, 2].item())
                 vy_smooth = float(history_states[0, -1, 3].item())
                 quality_features = encode_quality_features(
-                    torch=torch, last=last, velocity_xy=(vx_smooth, vy_smooth)
+                    torch=torch,
+                    last=last,
+                    velocity_xy=(vx_smooth, vy_smooth),
+                    schema=quality_feature_schema,
                 ).to(device)
                 if args.spatial_source == "crop":
                     spatial_cpu = spatial_tensor_from_frame_crop(
@@ -461,18 +591,6 @@ def main() -> None:
                     rcx, rcy, rh = ego_ref
                     pred_points = pred_points * float(args.agent_centric_local_scale)
                     pred_points = project_future_local_to_image(pred_points, rcx, rcy, rh)
-                color = color_for_track(last.track_id)
-                x1, y1, x2, y2 = [int(round(v)) for v in last.bbox]
-                cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-                cv2.putText(
-                    frame,
-                    f"{last.class_name}#{last.track_id}",
-                    (x1, max(14, y1 - 8)),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.55,
-                    color,
-                    2,
-                )
 
                 prev = (int(round(last.center_x)), int(round(last.center_y)))
                 for point in pred_points:
@@ -480,6 +598,7 @@ def main() -> None:
                     cv2.line(frame, prev, curr, color, 2, cv2.LINE_AA)
                     cv2.circle(frame, curr, 3, color, -1)
                     prev = curr
+                diagnostics["drawn_predictions"] += 1
 
             cv2.putText(
                 frame,
@@ -495,10 +614,10 @@ def main() -> None:
 
     cap.release()
     writer.release()
-    print(
+    num_tracks = len(unique_track_ids)
+    short_tracks = sum(1 for age in track_max_age.values() if age < int(args.min_track_age_for_pred))
+    diagnostics.update(
         {
-            "input_video": str(args.video),
-            "output_video": str(args.output),
             "rendered_frames": rendered,
             "source_total_frames": total_frames,
             "input_fps_metadata": input_fps,
@@ -507,11 +626,18 @@ def main() -> None:
             "time_fps_used": time_fps,
             "device": str(device),
             "device_note": device_note,
-            "checkpoint": str(args.checkpoint),
             "spatial_source": str(args.spatial_source),
             "velocity_smooth": int(args.velocity_smooth),
+            "num_tracks": num_tracks,
+            "short_track_ratio": 0.0 if num_tracks == 0 else short_tracks / num_tracks,
+            "average_track_age": 0.0 if not track_age_values else sum(track_age_values) / len(track_age_values),
+            "max_bbox_area_ratio": max_seen_bbox_area_ratio,
+            "velocity_jump_count": int(diagnostics["skipped_predictions"]["velocity_jump"]),
         }
     )
+    args.diagnostics_output.parent.mkdir(parents=True, exist_ok=True)
+    args.diagnostics_output.write_text(json.dumps(diagnostics, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps({"output_video": str(args.output), "diagnostics": str(args.diagnostics_output)}, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

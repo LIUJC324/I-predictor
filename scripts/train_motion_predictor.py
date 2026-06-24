@@ -333,6 +333,7 @@ def build_train_val_datasets(torch, cfg: Dict[str, Any]) -> Tuple[Any, Any, Opti
     spatial_size = int(data_cfg.get("spatial_size", 32))
     spatial_channels = int(data_cfg.get("spatial_channels", 6))
     agent_centric = bool(data_cfg.get("agent_centric", False))
+    quality_feature_schema = str(data_cfg.get("quality_feature_schema", "legacy_v1"))
 
     train_path_raw = data_cfg.get("train_samples_path")
     val_path_raw = data_cfg.get("val_samples_path")
@@ -358,6 +359,7 @@ def build_train_val_datasets(torch, cfg: Dict[str, Any]) -> Tuple[Any, Any, Opti
             max_samples=max_train_n,
             max_samples_seed=seed,
             agent_centric=agent_centric,
+            quality_feature_schema=quality_feature_schema,
         )
         val_dataset = MotionPredictionDataset(
             sample_path=val_path,
@@ -366,6 +368,7 @@ def build_train_val_datasets(torch, cfg: Dict[str, Any]) -> Tuple[Any, Any, Opti
             max_samples=max_val_n,
             max_samples_seed=seed,
             agent_centric=agent_centric,
+            quality_feature_schema=quality_feature_schema,
         )
         train_set = train_dataset
         val_set = val_dataset
@@ -408,6 +411,7 @@ def build_train_val_datasets(torch, cfg: Dict[str, Any]) -> Tuple[Any, Any, Opti
             max_samples=max_n,
             max_samples_seed=seed,
             agent_centric=agent_centric,
+            quality_feature_schema=quality_feature_schema,
         )
         if max_n is not None and getattr(dataset, "source_total_jsonl_rows", len(dataset)) > len(
             dataset

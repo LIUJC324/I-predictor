@@ -1,47 +1,69 @@
-# Checkpoint 矩阵（PLANNING §8 T1）
+# Checkpoint Matrix
 
-用于选择**与数据域一致**的权重，避免 AV2 权重叠 KITTI 式实拍等混用误解。评测配置见 `configs/regression/`。
+更新时间：2026-06-24
 
-**架构**：仓库仅 **`TransformerFusionPredictor`（v2）**。下表为当前推荐权重；新训出 `run_*` 后请同步更新路径与 `docs/EVALS_REGRESSION_SNAPSHOT.md`。
+本文记录常用 checkpoint 的数据域、坐标约定和推荐用途。做展示或写结论前，先确认 checkpoint 与数据域一致。
 
-| 推荐标签 | 路径 | 数据域 | `agent_centric` | `future_steps` | `hidden_dim` | `motion_dt` | 推荐用途 |
-|----------|------|--------|-----------------|----------------|--------------|-------------|----------|
-| **KITTI-v2-20260420** | `outputs/train_runs/run_20260420_234823/best.pt` | KITTI tracking → 像素平面 JSONL | 否 | 5 | 128 | 0.1 | 实拍叠画、`configs/regression/kitti_eval_run_20260416_173002.yaml`（`model` 需与训练一致） |
-| *（待填）* | `outputs/train_runs/run_*/best.pt` | AV2 motion JSONL | 是 | 与 yaml 一致 | 与 yaml 一致 | 0.1 | 离线 AV2 指标、`configs/regression/av2_eval_run_20260418_000413.yaml` |
-| *（待填）* | `outputs/train_runs/run_*/best.pt` | Mixkit / 伪标签 JSONL | 否 | 5 | 与 yaml 一致 | 0.1 | 网络视频同域叠画与伪标签 val |
+## 当前推荐权重
 
-**勿混用**：同一实拍 A/B 只改 checkpoint 时，应 **KITTI vs KITTI** 或 **明确两套后处理参数** 的 AV2 vs AV2，不要无说明地切换域。
+| Label | Checkpoint | Domain | Coordinate | Agent-centric | Future steps | Motion dt | Recommended use |
+|---|---|---|---|---:|---:|---:|---|
+| `kitti_v2_current` | `outputs/train_runs/run_20260420_234823/best.pt` | KITTI tracking | pixel | false | 5 | 0.1 | KITTI 像素域回归、公开视频展示 baseline |
+| `target_domain_finetune` | `outputs/train_runs/run_20260624_010107/best.pt` | Mixkit/public-video pseudo labels | pixel | false | 5 | 0.1 | 当前主展示模型、公开视频像素域 A/B |
 
----
+对应配置：
 
-## 实拍 / 效果视频 A/B 协议（PLANNING §8 T3）
+- `kitti_v2_current`: `configs/regression/kitti_eval_run_20260416_173002.yaml`
+- `target_domain_finetune`: `configs/target_domain_finetune.yaml`
 
-每次对比固定以下项，只改 `checkpoint`（或只改 `agent_centric_local_scale` 作单变量）：
+## 当前指标快照
 
-1. **输入视频**：同一路径、同一片段（**优先使用许可允许再利用的公开素材**，并记录来源）。  
-2. **检测**：同一 `yolo11n.pt`（或你指定的权重）、同一 `--conf-thres`。  
-3. **跟踪**：同一 `SimpleTrackManager` 参数（`--tracker-iou-thres`、`--history-size`）。  
-4. **脚本**：`scripts/generate_model_effect_video.py`；`--spatial-source`、`--velocity-smooth` 一致。  
-5. **AV2 权重时**：固定 `--agent-centric-local-scale`（默认 20 或你标定的值），并在笔记中记录。
-
-产出：输出 mp4 路径 + 时间戳 + 所用命令行，便于回归。成片默认目录为 **`outputs/effect_videos/`**（与 `outputs/train_runs/` 并列，同属 `outputs/`）。
-
----
-
-## 一键 eval（PLANNING §8 T2）
+运行：
 
 ```powershell
-Set-Location d:\i-predictor
-
-py -3 scripts/eval_motion_predictor.py --config configs/regression/kitti_eval_run_20260416_173002.yaml --checkpoint outputs/train_runs/run_20260420_234823/best.pt --device auto
-
-py -3 scripts/eval_motion_predictor.py --config configs/regression/av2_eval_run_20260418_000413.yaml --checkpoint <AV2训练产出的best.pt> --device auto
+python scripts/run_baseline_comparison.py --config configs/baseline_comparison.yaml --device auto
 ```
 
-最新数值见 **`docs/EVALS_REGRESSION_SNAPSHOT.md`**（若尚未用新权重重跑，表中可能为历史记录）。
+当前结果：
 
----
+| Label | ADE | FDE | CV ADE | CV FDE | FDE gain |
+|---|---:|---:|---:|---:|---:|
+| `kitti_v2_current` | 4.8673 | 8.4089 | 8.0589 | 15.4156 | 7.0067 |
+| `target_domain_finetune` | 10.1820 | 14.9319 | 39.4198 | 64.6539 | 49.7219 |
 
-## 公开视频伪标签流水线（无自采）
+## Safe Usage Rules
 
-一键从 **Mixkit 默认可下载短片**（或其它 `--video`）生成 motion JSONL 并可选微调，见 **`docs/PUBLIC_VIDEO_PIPELINE.md`**。
+1. 公开视频展示默认使用 `target_domain_finetune`，并与 `kitti_v2_current` 做 A/B。
+2. 不要把 AV2 agent-centric 权重直接叠画到像素平面公开视频上。
+3. 同一轮 A/B 只改一个变量：checkpoint、tracker、过滤阈值或质量特征。
+4. 每次生成展示视频时保留命令、配置和输出路径。
+5. 如果新训练出 `best.pt`，必须同步更新本页、`configs/baseline_comparison.yaml` 和 `docs/EVALS_REGRESSION_SNAPSHOT.md`。
+
+## Diagnostic A/B Protocol
+
+固定诊断集配置：
+
+```powershell
+python scripts/build_diagnostic_set.py --config configs/diagnostic_set.yaml
+```
+
+生成三路视频：
+
+```powershell
+python scripts/render_diagnostic_ab_videos.py --config configs/diagnostic_set.yaml
+```
+
+输出目录：
+
+- `outputs/effect_videos/diagnostic_ab/`
+
+颜色约定：
+
+- 白色：历史轨迹
+- 青色：常速度 baseline
+- 橙色：KITTI checkpoint
+- 绿色：target-domain checkpoint
+
+## AV2 Note
+
+AV2 Motion Forecasting 是米制/agent-centric 方向的离线研究数据域。它可以用于论文式指标或后续结构实验，但当前大创展示主线采用像素平面公开视频，不把 AV2 checkpoint 作为主展示权重。

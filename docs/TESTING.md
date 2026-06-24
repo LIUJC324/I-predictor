@@ -1,71 +1,109 @@
-# 测试与演示
+# 测试与展示
 
-## 1. 当前可直接演示的内容
+本页记录当前项目的最小验证、指标回归和视频展示检查。所有命令默认在仓库根目录执行。
 
-即使还没有真实训练结果，当前工程已经可以演示下面这些能力：
+## 1. 基础链路烟测
 
-1. 把 `rgbt_uav_detection` 的输出标准化成 motion 项目自己的 frame JSONL
-2. 从标准化结果中构建 `history/future` 运动样本
-3. 用 tracker 分配 `track_id` 并计算速度
-4. 在安装 `torch` 的环境中，跑第一版预测模型前向
-
-## 2. 推荐演示方式
-
-### 2.1 一键 smoke test
-
-直接运行：
-
-```bash
-cd /home/liujuncheng/i_predictor_motion_prediction
+```powershell
 python scripts/smoke_test_pipeline.py
 ```
 
-这个脚本会自动生成：
+验证内容：
 
-1. 模拟 `latest_result` 输入
-2. 模拟 `callback payload` 输入
-3. 标准化 frame JSONL
-4. motion samples
-5. 一份测试总结 JSON
+- 模拟检测输入可转换为 `FrameDetections`。
+- `SimpleTrackManager` 可生成轨迹、速度和质量特征。
+- `build_motion_prediction_dataset.py` 可生成 `history/future` motion samples。
+- 模型 forward shape 正常。
+
+输出：
+
+- `outputs/smoke_tests/smoke_test_summary.json`
+- `outputs/smoke_tests/latest_frames.jsonl`
+- `outputs/smoke_tests/motion_samples.jsonl`
+
+## 2. 诊断集构建
+
+```powershell
+python scripts/build_diagnostic_set.py --config configs/diagnostic_set.yaml
+```
+
+验证内容：
+
+- 3 段固定公开视频能被 YOLO 读取并生成 `frames.jsonl`。
+- 同一套 bbox/track/速度过滤参数能用于样本生成。
+- manifest 中记录命令、帧数、样本数、FPS、track 统计。
+
+输出：
+
+- `outputs/diagnostics/public_video_v1/diagnostic_manifest.json`
+- 每段视频目录下的 `frames.jsonl`、`motion_samples.jsonl`、`source_note.txt`
+
+## 3. Artifact Audit
+
+```powershell
+python scripts/audit_prediction_artifacts.py `
+  --config configs/diagnostic_set.yaml `
+  --output-json outputs/diagnostics/artifact_audit.json `
+  --output-md outputs/diagnostics/artifact_audit.md
+```
+
+检查内容：
+
+- 诊断视频和样本是否存在。
+- `history/future` 长度是否匹配配置。
+- checkpoint 是否能加载。
+- checkpoint 的 `future_steps`、`agent_centric`、质量特征 schema 是否与诊断集说明一致。
+
+当前期望：无 warning。
+
+## 4. Baseline Comparison
+
+```powershell
+python scripts/run_baseline_comparison.py --config configs/baseline_comparison.yaml --device auto
+```
+
+输出：
+
+- `outputs/diagnostics/baseline_comparison.json`
+- `outputs/diagnostics/baseline_comparison.md`
+
+当前关键结果：
+
+- target-domain checkpoint FDE: `14.9319`
+- constant-velocity FDE: `64.6539`
+- FDE gain: `49.7219`
+
+## 5. 三路 A/B 视频
+
+```powershell
+python scripts/render_diagnostic_ab_videos.py --config configs/diagnostic_set.yaml
+```
 
 输出目录：
 
-- `outputs/smoke_tests/`
+- `outputs/effect_videos/diagnostic_ab/`
 
-## 3. 当前 smoke test 能证明什么
+视频颜色约定：
 
-它能证明：
+- 白色：历史轨迹
+- 青色：常速度 baseline
+- 橙色：KITTI checkpoint
+- 绿色：target-domain checkpoint
 
-1. 新项目和旧项目的字段桥接已经打通
-2. tracker、样本构建和数据结构不是停留在文档层
-3. 当前工程已经能形成“可训练前的标准输入”
-4. 如果环境安装了 `torch`，模型前向链路也能被直接验证
+每个视频旁边会生成 `*.diagnostics.json`，记录 track 数、短轨迹比例、最大 bbox 占比、大框跳过次数和速度跳变次数。
 
-## 4. 当前 smoke test 不能证明什么
+## 6. 人工检查清单
 
-它还不能证明：
+每次展示前至少检查：
 
-1. 真实训练效果
-2. 真实预测精度
-3. 在线视频演示效果
-4. 比赛级方法优越性
+1. 视频不是黑屏，叠画文字和轨迹线可见。
+2. 近景大框没有画出夸张预测线。
+3. 夜间和拥挤场景中短轨迹误触发是否明显。
+4. target-domain 绿色轨迹是否整体比 KITTI 橙色轨迹更贴近伪标签趋势。
+5. `baseline_comparison.md` 与展示 checkpoint 路径一致。
 
-## 5. 后续建议增加的测试
+## 7. 不要误读的内容
 
-### 5.1 数据测试
-
-1. 真实检测日志转样本测试
-2. 样本字段完整性检查
-3. 历史窗口长度与未来窗口长度检查
-
-### 5.2 模型测试
-
-1. 模型前向 shape 检查
-2. loss 数值有效性检查
-3. checkpoint 保存与加载检查
-
-### 5.3 联调测试
-
-1. 与 `rgbt_uav_detection` 的真实回调链路联调
-2. 单段视频的完整离线预测演示
-3. 可视化叠加历史轨迹和未来轨迹
+- 公开视频伪标签不是人工真值，不能作为安全指标。
+- 像素轨迹不是世界坐标，不能直接作为车辆控制轨迹。
+- AV2 agent-centric 指标不能直接和像素域视频叠画混用。

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+import math
 from typing import Deque, Dict, Iterable, List
 
 from src.data.structures import DetectionObservation, FrameDetections, TrackObservation
@@ -42,6 +43,12 @@ def _bbox_area(box: List[float]) -> float:
     return max(0.0, x2 - x1) * max(0.0, y2 - y1)
 
 
+def _bbox_area_ratio(box: List[float], image_size: List[int]) -> float:
+    width = max(1.0, float(image_size[0] if image_size else 0))
+    height = max(1.0, float(image_size[1] if len(image_size) > 1 else 0))
+    return float(_bbox_area(box) / max(width * height, 1.0))
+
+
 def _crowding_overlap_ratio(detections: List[DetectionObservation], idx: int) -> float:
     """Share of this bbox area covered by intersections with other detections (proxy for crowd / partial overlap)."""
     if idx < 0 or idx >= len(detections) or len(detections) <= 1:
@@ -62,15 +69,38 @@ def _quality_features(
     item: DetectionObservation,
     *,
     frame_overlap_proxy: float = 0.0,
+    track_age: int = 1,
+    max_history: int = 16,
+    track_miss_streak: int = 0,
     track_miss_streak_ratio: float = 0.0,
+    velocity_x: float = 0.0,
+    velocity_y: float = 0.0,
+    prev_velocity_x: float = 0.0,
+    prev_velocity_y: float = 0.0,
+    bbox_area_ratio: float = 0.0,
 ) -> Dict[str, float]:
     from_detector = float(item.occlusion_score or 0.0)
     occ = max(from_detector, float(frame_overlap_proxy), float(track_miss_streak_ratio))
+    speed_norm = math.hypot(float(velocity_x), float(velocity_y))
+    velocity_delta_norm = math.hypot(
+        float(velocity_x) - float(prev_velocity_x),
+        float(velocity_y) - float(prev_velocity_y),
+    )
+    track_age_norm = min(1.0, float(max(1, track_age)) / float(max(1, max_history)))
     quality = {
         "confidence": float(item.confidence),
         "rgb_brightness": float(item.rgb_brightness or 0.0),
         "thermal_contrast": float(item.thermal_contrast or 0.0),
         "occlusion_score": occ,
+        "crowding_overlap": float(frame_overlap_proxy),
+        "track_age": float(track_age),
+        "track_age_norm": track_age_norm,
+        "track_miss_streak": float(track_miss_streak),
+        "track_miss_streak_ratio": float(track_miss_streak_ratio),
+        "bbox_area_ratio": float(bbox_area_ratio),
+        "speed_norm": speed_norm,
+        "velocity_delta_norm": velocity_delta_norm,
+        "velocity_smoothness": 1.0 / (1.0 + velocity_delta_norm),
     }
     quality["modality_quality"] = 0.5 * quality["rgb_brightness"] + 0.5 * quality["thermal_contrast"]
     return quality
@@ -84,7 +114,7 @@ class TrackState:
     last_bbox: List[float]
     last_frame_index: int
     last_timestamp: float
-    age: int = 1
+    age: int = 0
     missed_frames: int = 0
     history: Deque[TrackObservation] = field(default_factory=deque, repr=False)
 
@@ -236,7 +266,13 @@ class SimpleTrackManager:
             quality=_quality_features(
                 detection,
                 frame_overlap_proxy=frame_overlap_proxy,
+                track_age=1,
+                max_history=self.max_history,
+                track_miss_streak=0,
                 track_miss_streak_ratio=0.0,
+                velocity_x=0.0,
+                velocity_y=0.0,
+                bbox_area_ratio=_bbox_area_ratio(detection.bbox, frame.image_size),
             ),
         )
 
@@ -254,6 +290,8 @@ class SimpleTrackManager:
         dt = max(float(frame.frame_timestamp - track.last_timestamp), 1e-6)
         velocity_x = 0.0 if prev is None else (center_x - prev.center_x) / dt
         velocity_y = 0.0 if prev is None else (center_y - prev.center_y) / dt
+        prev_velocity_x = 0.0 if prev is None else float(prev.velocity_x)
+        prev_velocity_y = 0.0 if prev is None else float(prev.velocity_y)
         return TrackObservation(
             track_id=track.track_id,
             frame_index=frame.frame_index,
@@ -272,6 +310,14 @@ class SimpleTrackManager:
             quality=_quality_features(
                 detection,
                 frame_overlap_proxy=frame_overlap_proxy,
+                track_age=track.age + 1,
+                max_history=self.max_history,
+                track_miss_streak=track.missed_frames,
                 track_miss_streak_ratio=track_miss_streak_ratio,
+                velocity_x=velocity_x,
+                velocity_y=velocity_y,
+                prev_velocity_x=prev_velocity_x,
+                prev_velocity_y=prev_velocity_y,
+                bbox_area_ratio=_bbox_area_ratio(detection.bbox, frame.image_size),
             ),
         )

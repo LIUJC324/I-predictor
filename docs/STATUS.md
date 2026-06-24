@@ -1,67 +1,53 @@
 # 当前状态
 
+更新时间：2026-06-24
+
 ## 已完成
 
-1. 新项目已独立到 `/home/liujuncheng/i_predictor_motion_prediction`
-2. 已明确与 `rgbt_uav_detection` 的上下游关系
-3. 已补第一版核心骨架：
-   - `src/data/structures.py`
-   - `src/tracking/tracker.py`
-   - `src/prediction/models/transformer_fusion_predictor.py`、`fusion_components.py`
-   - `scripts/build_motion_prediction_dataset.py`
-4. 已补最小训练链：
-   - `src/prediction/dataset.py`
-   - `src/prediction/metrics.py`
-   - `scripts/train_motion_predictor.py`
-   - `scripts/demo_motion_predictor.py`
-   - `configs/default_motion_predictor.yaml`
-5. 已补对接脚本：
-   - `scripts/convert_rgbt_results_to_motion_jsonl.py`
-   - `scripts/prepare_motion_samples_from_rgbt.py`
-6. 已完成最小自检：
-   - Python 语法检查通过
-   - 样本构建脚本可运行
-   - 伪造检测流可生成 `history/future` 样本
-7. 已补可展示成果的 smoke test：
-   - `scripts/smoke_test_pipeline.py`
-   - `docs/TESTING.md`
+1. 建立了独立的人车轨迹预测仓库，核心代码位于 `src/`，运行脚本位于 `scripts/`。
+2. 统一了检测帧、轨迹观测和 motion sample 的 JSONL 数据结构。
+3. 实现了轻量 `SimpleTrackManager`，可从检测框生成 `track_id`、速度、track age、miss streak、bbox area ratio、速度跳变等质量特征。
+4. 实现并训练了当前主干 `TransformerFusionPredictor`。
+5. 建立了 KITTI 像素域 checkpoint 和 target-domain public-video 微调 checkpoint。
+6. 建立了固定诊断集：白天道路、夜间道路、拥挤人车混行 3 段公开视频。
+7. 建立了模型 vs 常速度 baseline 的固定评估配置。
+8. 建立了三路 A/B 视频渲染：历史轨迹、常速度预测、KITTI checkpoint、target-domain checkpoint。
 
-## 当前能复现什么
+## 当前可复现结果
 
-### 上游
+主要展示 checkpoint：
 
-- `rgbt_uav_detection` 的检测输出链路
-- 现有视频/流式检测服务
+- `outputs/train_runs/run_20260624_010107/best.pt`
+- 配置：`configs/target_domain_finetune.yaml`
+- 数据域：公开视频像素平面伪标签
 
-### 本项目
+固定评估结果：
 
-- 基于帧级检测结果构建轨迹样本
-- 为每个目标分配 `track_id`
-- 维护历史状态窗口
-- 构造第一版时空融合演进预测模型
-- 把 `rgbt_uav_detection` 的结果转成标准 frame JSONL
-- 一步把上游结果整理成 motion samples
-- 使用默认配置启动训练入口
-- 对单个样本执行最小推理 demo
-- 运行一键 smoke test 展示标准化、tracking、样本构建和可选模型前向
+- target-domain ADE: `10.1820`
+- target-domain FDE: `14.9319`
+- constant-velocity ADE: `39.4198`
+- constant-velocity FDE: `64.6539`
 
-## 当前还不能说已经完成的部分
+这说明当前 target-domain checkpoint 在同域验证上明显优于常速度 baseline。
 
-1. 还没有真实训练结果
-2. 还没有真实数据集样本产物
-3. 还没有在线视频 demo
-4. 还没有与旧项目做正式接口对接
-5. 还没有完成比赛材料和消融实验
+## 当前可展示内容
 
-## 当前目标
+- `python scripts/smoke_test_pipeline.py`：基础链路自检。
+- `python scripts/run_baseline_comparison.py --config configs/baseline_comparison.yaml --device auto`：指标复现。
+- `python scripts/render_diagnostic_ab_videos.py --config configs/diagnostic_set.yaml`：生成三段 A/B 效果视频。
+- `outputs/effect_videos/diagnostic_ab/`：当前展示视频输出目录。
 
-短期目标是把“可讨论的方案”变成“可训练、可对接、可展示的最小系统”：
+## 当前主要问题
 
-`frame detections -> tracking -> motion samples -> TransformerFusionPredictor`
+1. `SimpleTrackManager` 仍是轻量 IoU tracker，拥挤、遮挡、近景大框下容易出现 ID 抖动。
+2. 公开视频伪标签不等于人工真值，只适合展示、回归和相对对比。
+3. 像素域轨迹没有相机标定，不应解释为真实世界米制轨迹。
+4. 夜间和拥挤场景仍存在短轨迹比例高的问题，当前诊断视频约有一半 track 属于短轨迹。
+5. 答辩材料还需要整理失败案例、A/B 截图和下一步改进说明。
 
-## 接下来最优先
+## 下一步优先级
 
-1. 用真实检测结果生成第一批样本
-2. 跑第一轮真实训练
-3. 做第一轮实验记录和可视化
-4. 把空间 patch 真正接入
+1. 不改 `TransformerFusionPredictor` 主干，先继续优化 tracker 和输入过滤。
+2. 引入或对比 ByteTrack/SORT 类 stronger tracker。
+3. 继续完善 track 诊断统计：ID switch proxy、短轨迹比例、遮挡/拥挤 proxy。
+4. 只在 tracker 和数据链路稳定后，再考虑轻量邻居上下文或多假设输出头。

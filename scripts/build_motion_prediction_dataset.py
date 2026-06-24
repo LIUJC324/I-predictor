@@ -22,12 +22,34 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--history", type=int, default=8, help="Number of history states per sample.")
     parser.add_argument("--future", type=int, default=5, help="Number of future states per sample.")
     parser.add_argument("--min-confidence", type=float, default=0.0, help="Drop detections below this threshold.")
+    parser.add_argument("--min-bbox-area-ratio", type=float, default=0.0, help="Drop detections smaller than this frame-area ratio.")
+    parser.add_argument("--max-bbox-area-ratio", type=float, default=1.0, help="Drop detections larger than this frame-area ratio.")
     parser.add_argument("--iou-threshold", type=float, default=0.3, help="Association IoU threshold.")
     parser.add_argument("--max-missed-frames", type=int, default=6, help="Track timeout in frames.")
+    parser.add_argument("--min-track-age", type=int, default=1, help="Drop samples whose last history point is younger than this track age.")
+    parser.add_argument(
+        "--max-velocity-delta-norm",
+        type=float,
+        default=0.0,
+        help="Drop samples whose last history velocity jump exceeds this px/s threshold; <=0 disables.",
+    )
     return parser.parse_args()
 
 
-def load_frames(path: Path, min_confidence: float) -> List[FrameDetections]:
+def _bbox_area_ratio(bbox: List[float], image_size: List[int]) -> float:
+    width = max(1.0, float(image_size[0] if image_size else 0))
+    height = max(1.0, float(image_size[1] if len(image_size) > 1 else 0))
+    x1, y1, x2, y2 = [float(v) for v in bbox[:4]]
+    area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+    return area / max(1.0, width * height)
+
+
+def load_frames(
+    path: Path,
+    min_confidence: float,
+    min_bbox_area_ratio: float = 0.0,
+    max_bbox_area_ratio: float = 1.0,
+) -> List[FrameDetections]:
     frames: List[FrameDetections] = []
     with path.open("r", encoding="utf-8") as fp:
         for line in fp:
@@ -36,7 +58,17 @@ def load_frames(path: Path, min_confidence: float) -> List[FrameDetections]:
                 continue
             payload = json.loads(line)
             frame = FrameDetections.from_dict(payload)
-            frame.detections = [item for item in frame.detections if item.confidence >= min_confidence]
+            filtered = []
+            for item in frame.detections:
+                if item.confidence < min_confidence:
+                    continue
+                area_ratio = _bbox_area_ratio(item.bbox, frame.image_size)
+                if area_ratio < float(min_bbox_area_ratio):
+                    continue
+                if area_ratio > float(max_bbox_area_ratio):
+                    continue
+                filtered.append(item)
+            frame.detections = filtered
             frames.append(frame)
     frames.sort(key=lambda item: (item.session_id, item.frame_index, item.frame_timestamp))
     return frames
@@ -56,6 +88,9 @@ def slice_track_samples(
     observations: List[TrackObservation],
     history_size: int,
     future_size: int,
+    min_track_age: int = 1,
+    max_bbox_area_ratio: float = 1.0,
+    max_velocity_delta_norm: float = 0.0,
 ) -> List[MotionPredictionSample]:
     total = history_size + future_size
     samples: List[MotionPredictionSample] = []
@@ -66,6 +101,13 @@ def slice_track_samples(
         history = window[:history_size]
         future = window[history_size:]
         if not future:
+            continue
+        last_quality = history[-1].quality or {}
+        if int(last_quality.get("track_age", 0)) < int(min_track_age):
+            continue
+        if float(last_quality.get("bbox_area_ratio", 0.0)) > float(max_bbox_area_ratio):
+            continue
+        if max_velocity_delta_norm > 0 and float(last_quality.get("velocity_delta_norm", 0.0)) > float(max_velocity_delta_norm):
             continue
         sample_id = f"{session_id}_track{history[-1].track_id}_frame{history[-1].frame_index}"
         samples.append(
@@ -95,6 +137,9 @@ def build_samples(
     future_size: int,
     iou_threshold: float,
     max_missed_frames: int,
+    min_track_age: int = 1,
+    max_bbox_area_ratio: float = 1.0,
+    max_velocity_delta_norm: float = 0.0,
 ) -> List[MotionPredictionSample]:
     samples: List[MotionPredictionSample] = []
     for session_id, frames in frames_by_session.items():
@@ -115,6 +160,9 @@ def build_samples(
                     observations=track_observations,
                     history_size=history_size,
                     future_size=future_size,
+                    min_track_age=min_track_age,
+                    max_bbox_area_ratio=max_bbox_area_ratio,
+                    max_velocity_delta_norm=max_velocity_delta_norm,
                 )
             )
     return samples
@@ -129,7 +177,12 @@ def save_samples(path: Path, samples: List[MotionPredictionSample]) -> None:
 
 def main() -> None:
     args = parse_args()
-    frames = load_frames(args.input, min_confidence=args.min_confidence)
+    frames = load_frames(
+        args.input,
+        min_confidence=args.min_confidence,
+        min_bbox_area_ratio=args.min_bbox_area_ratio,
+        max_bbox_area_ratio=args.max_bbox_area_ratio,
+    )
     frames_by_session = group_by_session(frames)
     samples = build_samples(
         frames_by_session=frames_by_session,
@@ -137,6 +190,9 @@ def main() -> None:
         future_size=args.future,
         iou_threshold=args.iou_threshold,
         max_missed_frames=args.max_missed_frames,
+        min_track_age=args.min_track_age,
+        max_bbox_area_ratio=args.max_bbox_area_ratio,
+        max_velocity_delta_norm=args.max_velocity_delta_norm,
     )
     save_samples(args.output, samples)
     print(

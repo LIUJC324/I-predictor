@@ -15,6 +15,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--samples", type=Path, required=True, help="JSONL motion sample file.")
     parser.add_argument("--checkpoint", type=Path, default=None, help="Optional trained checkpoint.")
     parser.add_argument("--index", type=int, default=0, help="Sample index to inspect.")
+    parser.add_argument(
+        "--quality-feature-schema",
+        type=str,
+        default="legacy_v1",
+        help="Quality feature schema used to encode samples (legacy_v1 or diagnostic_v2).",
+    )
     return parser.parse_args()
 
 
@@ -33,7 +39,10 @@ def main() -> None:
     from src.prediction.dataset import MotionPredictionDataset
     from src.prediction.models import build_motion_predictor
 
-    dataset = MotionPredictionDataset(sample_path=args.samples)
+    dataset = MotionPredictionDataset(
+        sample_path=args.samples,
+        quality_feature_schema=args.quality_feature_schema,
+    )
     item = dataset[min(max(args.index, 0), len(dataset) - 1)]
 
     model_cfg: dict

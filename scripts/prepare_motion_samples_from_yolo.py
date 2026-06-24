@@ -39,10 +39,19 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--default-model-version", type=str, default="yolo")
     parser.add_argument("--default-source-type", type=str, default="stream")
     parser.add_argument("--min-confidence", type=float, default=0.0)
+    parser.add_argument("--min-bbox-area-ratio", type=float, default=0.0)
+    parser.add_argument("--max-bbox-area-ratio", type=float, default=1.0)
     parser.add_argument("--history", type=int, default=8)
     parser.add_argument("--future", type=int, default=5)
     parser.add_argument("--iou-threshold", type=float, default=0.3)
     parser.add_argument("--max-missed-frames", type=int, default=6)
+    parser.add_argument("--min-track-age", type=int, default=1)
+    parser.add_argument(
+        "--max-velocity-delta-norm",
+        type=float,
+        default=0.0,
+        help="Drop samples whose last history velocity jump exceeds this px/s threshold; <=0 disables.",
+    )
     return parser.parse_args()
 
 
@@ -62,7 +71,12 @@ def main() -> None:
     frames.sort(key=lambda item: (item.session_id, item.frame_index, item.frame_timestamp))
     save_frames(args.frames_output.resolve(), frames)
 
-    loaded_frames = load_frames(args.frames_output.resolve(), min_confidence=args.min_confidence)
+    loaded_frames = load_frames(
+        args.frames_output.resolve(),
+        min_confidence=args.min_confidence,
+        min_bbox_area_ratio=args.min_bbox_area_ratio,
+        max_bbox_area_ratio=args.max_bbox_area_ratio,
+    )
     frames_by_session = group_by_session(loaded_frames)
     samples = build_samples(
         frames_by_session=frames_by_session,
@@ -70,6 +84,9 @@ def main() -> None:
         future_size=args.future,
         iou_threshold=args.iou_threshold,
         max_missed_frames=args.max_missed_frames,
+        min_track_age=args.min_track_age,
+        max_bbox_area_ratio=args.max_bbox_area_ratio,
+        max_velocity_delta_norm=args.max_velocity_delta_norm,
     )
     save_samples(args.samples_output.resolve(), samples)
     print(
@@ -85,6 +102,11 @@ def main() -> None:
                 "num_samples": len(samples),
                 "history_size": args.history,
                 "future_size": args.future,
+                "min_confidence": args.min_confidence,
+                "min_bbox_area_ratio": args.min_bbox_area_ratio,
+                "max_bbox_area_ratio": args.max_bbox_area_ratio,
+                "min_track_age": args.min_track_age,
+                "max_velocity_delta_norm": args.max_velocity_delta_norm,
             },
             ensure_ascii=False,
         )

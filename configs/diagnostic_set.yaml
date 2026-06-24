@@ -1,0 +1,69 @@
+# Fixed diagnostic clips for debugging trajectory quality before changing model architecture.
+# Regenerate artifacts with:
+#   python scripts/build_diagnostic_set.py --config configs/diagnostic_set.yaml
+diagnostic_set:
+  name: public_video_v1
+  output_root: outputs/diagnostics/public_video_v1
+  coordinate_frame: pixel
+  purpose: "Dachuang demo/regression set for public road videos."
+
+defaults:
+  yolo_model: yolo11n.pt
+  detector_device: cpu
+  confidence_threshold: 0.35
+  min_bbox_area_ratio: 0.00002
+  max_bbox_area_ratio: 0.18
+  min_track_age: 8
+  max_velocity_delta_norm: 2500.0
+  max_frames: 450
+  history_size: 8
+  future_steps: 5
+  tracker: simple_iou
+  tracker_iou_threshold: 0.3
+  max_missed_frames: 6
+  spatial_source: crop
+  velocity_smooth: 3
+  quality_feature_schema: legacy_v1
+  motion_dt_policy: from_video_fps
+
+clips:
+  - id: day_highway
+    role: validation
+    description: "Sunny highway, mostly vehicles."
+    video: datasets/motion_samples/open_mixkit_pack/clips/mixkit_42368_highway_sunny/source.mp4
+    source_note: "Mixkit #42368; see datasets/motion_samples/open_mixkit_pack/manifest.json."
+    output_dir: outputs/diagnostics/public_video_v1/day_highway
+  - id: night_traffic
+    role: validation
+    description: "Rainy night traffic, low light and reflections."
+    video: datasets/motion_samples/open_mixkit_pack/clips/mixkit_4331_traffic_rainy_night/source.mp4
+    source_note: "Mixkit #4331; see datasets/motion_samples/open_mixkit_pack/manifest.json."
+    output_dir: outputs/diagnostics/public_video_v1/night_traffic
+  - id: crowded_intersection
+    role: validation
+    description: "Crowded urban scene with pedestrians and vehicles."
+    video: datasets/motion_samples/open_mixkit_pack/clips/mixkit_4332_times_square_rainy_night/source.mp4
+    source_note: "Mixkit #4332; see datasets/motion_samples/open_mixkit_pack/manifest.json."
+    output_dir: outputs/diagnostics/public_video_v1/crowded_intersection
+
+checkpoints:
+  - label: kitti_v2_current
+    role: baseline_model
+    domain: kitti_pixel
+    coordinate_frame: pixel
+    agent_centric: false
+    future_steps: 5
+    motion_dt: 0.1
+    config: configs/regression/kitti_eval_run_20260416_173002.yaml
+    checkpoint: outputs/train_runs/run_20260420_234823/best.pt
+    notes: "Current pixel-domain KITTI checkpoint; preferred public-video baseline before target-domain finetune."
+  - label: target_domain_finetune
+    role: finetuned_model
+    domain: public_video_pixel
+    coordinate_frame: pixel
+    agent_centric: false
+    future_steps: 5
+    motion_dt: 0.1
+    config: configs/target_domain_finetune.yaml
+    checkpoint: outputs/train_runs/run_20260624_010107/best.pt
+    notes: "Target-domain public-video finetune from KITTI-v2 current checkpoint."
