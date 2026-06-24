@@ -86,6 +86,7 @@ def main() -> None:
     args.output.resolve().parent.mkdir(parents=True, exist_ok=True)
     num_predictions = 0
     status_counts: dict[str, int] = {}
+    track_ids: set[str] = set()
     with args.output.resolve().open("w", encoding="utf-8") as fp:
         for session_id, session_frames in frames_by_session.items():
             pipeline.reset()
@@ -98,8 +99,11 @@ def main() -> None:
                     row["frame_timestamp"] = float(frame.frame_timestamp)
                     fp.write(json.dumps(row, ensure_ascii=False) + "\n")
                     num_predictions += 1
+                    track_ids.add(f"{session_id}:{row.get('track_id')}")
                     status = str(row.get("prediction_status", "unknown"))
                     status_counts[status] = status_counts.get(status, 0) + 1
+    ok_count = int(status_counts.get("ok", 0))
+    no_predict_count = max(0, int(num_predictions) - ok_count)
     print(
         json.dumps(
             {
@@ -108,8 +112,11 @@ def main() -> None:
                 "output": str(args.output.resolve()),
                 "num_sessions": len(frames_by_session),
                 "num_frames": len(frames),
+                "num_tracks": len(track_ids),
                 "num_predictions": num_predictions,
                 "prediction_status_counts": status_counts,
+                "ok_ratio": 0.0 if num_predictions == 0 else ok_count / num_predictions,
+                "no_predict_ratio": 0.0 if num_predictions == 0 else no_predict_count / num_predictions,
                 "coordinate_frame": args.coordinate_frame,
                 "tracker_type": args.tracker_type,
             },

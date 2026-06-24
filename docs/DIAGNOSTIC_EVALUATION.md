@@ -118,10 +118,31 @@ python scripts/render_diagnostic_ab_videos.py --config configs/diagnostic_set.ya
 
 1. 模型指标已经不是主要短板：target-domain checkpoint 明显优于常速度 baseline。
 2. 视频观感问题主要来自检测框过大、近景透视、ID 抖动、短轨迹和遮挡。
-3. 下一步应优先对比 `simple_iou` 与 `sort_like`，再改输入过滤和质量特征统计。
+3. `sort_like` 在白天和夜间场景能降低短轨迹比例，但拥挤路口 ID switch proxy 变差，暂不替换默认 `simple_iou`。
 4. 只有在同域稳定评估下仍输给常速度 baseline，才考虑模型结构改动。
 
-## 7. 后续实验规则
+## 7. Tracker A/B 自动化
+
+```powershell
+python scripts/run_tracker_ab.py --config configs/diagnostic_set.yaml
+```
+
+输出：
+
+- `outputs/diagnostics/tracker_ab/tracker_ab.json`
+- `outputs/diagnostics/tracker_ab/tracker_ab.md`
+
+当前结果：
+
+| Clip | 样本变化 | Track 变化 | 短轨迹比例变化 | 速度跳变变化 | ID switch proxy 变化 | 建议 |
+|---|---:|---:|---:|---:|---:|---|
+| `day_highway` | 2 | -2 | -0.0212 | 0 | -2 | `sort_like` 可继续验证 |
+| `night_traffic` | 6 | -3 | -0.0214 | -1 | 0 | `sort_like` 可继续验证 |
+| `crowded_intersection` | 25 | -4 | 0.0005 | 0 | 6 | 保留 `simple_iou` |
+
+结论：`sort_like` 还不能作为全局默认值。下一轮优先处理拥挤场景的 track lifecycle 和过滤阈值。
+
+## 8. 后续实验规则
 
 每轮实验只改一个变量：
 

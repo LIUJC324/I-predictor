@@ -23,9 +23,15 @@ python scripts/health_check.py --profile core
 
 ## 阶段 2：数据与评估体系升级
 
+已落地：
+
+- `scripts/split_motion_samples.py` 已用于目标域公开伪标签包的 session 级划分。
+- `configs/target_domain_finetune_session_split.yaml` 固化 train/val/test 文件入口。
+- `motion_samples_split_manifest.json` 记录 session 归属、样本数、类别分布和 history/future 长度。
+
 下一步优先：
 
-1. 用 `scripts/split_motion_samples.py` 或 `split_mode=by_session` 固化训练/验证/测试划分，避免同一视频或同一轨迹泄漏。
+1. 用 session split 配置做短轮目标域训练，并与历史随机划分结果分开记录。
 2. 为公开视频伪标签标记用途：可训练、仅验证、仅定性观察。
 3. 分场景统计指标：白天、夜间、拥挤、近景大框、短轨迹、低置信度。
 4. 每个 checkpoint 记录数据域、坐标系、样本数、配置、指标和命令。
@@ -42,11 +48,13 @@ python scripts/health_check.py --profile core
 - `tracker_type: simple_iou | sort_like`。
 - `sort_like` 使用常速度预测框、中心距离门控和低置信二阶段匹配。
 - 诊断统计包含短轨迹比例、bbox 占比、速度跳变和 ID switch proxy。
+- `scripts/run_tracker_ab.py` 可在既有诊断 `frames.jsonl` 上自动生成 tracker A/B 报告。
+- 当前 A/B 显示 `sort_like` 在白天和夜间有改善，但拥挤路口 ID switch proxy 变差。
 
 下一步：
 
-1. 在固定诊断集上只切换 `tracker_type` 做 A/B。
-2. 如果 `sort_like` 更稳定，再用它重建伪标签训练集。
+1. 保留 `simple_iou` 默认值，继续调拥挤场景过滤阈值和 track lifecycle。
+2. 将 `sort_like` 作为下一轮伪标签生成候选，但必须先通过拥挤场景复核。
 3. 若拥挤场景仍明显抖动，再考虑引入外部 ByteTrack/SORT 实现。
 
 验收：
@@ -60,10 +68,12 @@ python scripts/health_check.py --profile core
 
 - `TrajectoryPrediction` 增加 `coordinate_frame`、`prediction_status`、`history_points` 和 `quality_diagnostics`。
 - `src/serving/` 支持低质量输入输出 no-predict 状态，而不是盲目输出轨迹。
+- `scripts/calibrate_uncertainty_threshold.py` 可在验证集上统计 uncertainty 与 ADE/FDE 的关系。
+- 当前推荐 `max_mean_uncertainty≈57.96`，保留率约 75%，拒绝样本 FDE 明显更高。
 
 下一步：
 
-1. 用验证集标定 `max_mean_uncertainty` 阈值。
+1. 在更多诊断视频上验证 `max_mean_uncertainty≈57.96` 的误拒绝和漏拒绝情况。
 2. 加轻量邻居上下文：最近 K 个目标的相对位置、速度、类别和距离摘要。
 3. 必要时增加多假设输出头，但不切换大型端到端框架。
 
@@ -96,6 +106,7 @@ python scripts/health_check.py --profile core
 
 - `MotionPredictionPipeline` 封装 tracker、模型推理和统一输出。
 - `scripts/predict_from_frames.py` 可从标准化 frames JSONL 输出 prediction JSONL。
+- prediction summary 已包含 `num_tracks`、`prediction_status_counts`、`ok_ratio` 和 `no_predict_ratio`。
 
 下一步：
 

@@ -7,6 +7,7 @@ Current configs are intentionally limited to the active display and regression w
 - `default_motion_predictor.yaml`: minimal default training config.
 - `kitti_motion_predictor.yaml`: KITTI pixel-domain training config.
 - `target_domain_finetune.yaml`: current public-video target-domain finetune config.
+- `target_domain_finetune_session_split.yaml`: target-domain finetune config using explicit session-level train/val/test files.
 
 ## Diagnostics And Regression
 
@@ -14,9 +15,7 @@ Current configs are intentionally limited to the active display and regression w
 - `baseline_comparison.yaml`: fixed model-vs-constant-velocity comparison runs.
 - `regression/kitti_eval_run_20260416_173002.yaml`: KITTI checkpoint regression eval config.
 
-`diagnostic_set.yaml` is also the main place to A/B tracking settings. Keep
-`tracker_type: simple_iou` for the reproducible baseline, or switch one run to
-`sort_like` when testing the prediction-aided tracker.
+Use `scripts/run_tracker_ab.py --config configs/diagnostic_set.yaml` for tracker A/B. Keep `tracker_type: simple_iou` as the reproducible default unless the fixed diagnostic set shows stable gains across day, night, and crowded clips.
 
 ## Examples
 

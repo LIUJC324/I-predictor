@@ -15,7 +15,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.data.structures import FrameDetections  # noqa: E402
+from scripts.build_motion_prediction_dataset import load_frames  # noqa: E402
 from src.tracking.tracker import build_track_manager, normalize_tracker_type  # noqa: E402
 
 
@@ -110,9 +110,14 @@ def summarize_track_diagnostics(
     tracker_type: str,
     short_track_age: int,
     velocity_jump_threshold: float,
+    min_confidence: float = 0.0,
+    min_bbox_area_ratio: float = 0.0,
+    max_bbox_area_ratio_filter: float = 1.0,
+    sort_second_stage_iou: float = 0.15,
+    sort_high_confidence: float = 0.5,
+    sort_max_center_distance: float = 180.0,
 ) -> Dict[str, Any]:
-    rows = list(read_jsonl(path))
-    if not rows:
+    if not path.is_file():
         return {
             "path": str(path),
             "num_tracks": 0,
@@ -126,6 +131,15 @@ def summarize_track_diagnostics(
         iou_threshold=iou_threshold,
         max_missed_frames=max_missed_frames,
         max_history=max_history,
+        second_stage_iou_threshold=sort_second_stage_iou,
+        high_confidence_threshold=sort_high_confidence,
+        max_center_distance=sort_max_center_distance,
+    )
+    frames = load_frames(
+        path,
+        min_confidence=min_confidence,
+        min_bbox_area_ratio=min_bbox_area_ratio,
+        max_bbox_area_ratio=max_bbox_area_ratio_filter,
     )
     observations_by_track: Dict[int, int] = Counter()
     track_max_age: Dict[int, float] = {}
@@ -133,8 +147,7 @@ def summarize_track_diagnostics(
     max_bbox_area_ratio = 0.0
     velocity_jump_count = 0
     id_switch_proxy_count = 0
-    for payload in rows:
-        frame = FrameDetections.from_dict(payload)
+    for frame in frames:
         observations = tracker.update(frame)
         for obs in observations:
             quality = obs.quality or {}
@@ -163,6 +176,12 @@ def summarize_track_diagnostics(
         "velocity_jump_count": velocity_jump_count,
         "id_switch_proxy_count": id_switch_proxy_count,
         "tracker_type": normalize_tracker_type(tracker_type),
+        "sort_second_stage_iou": float(sort_second_stage_iou),
+        "sort_high_confidence": float(sort_high_confidence),
+        "sort_max_center_distance": float(sort_max_center_distance),
+        "min_confidence": float(min_confidence),
+        "min_bbox_area_ratio": float(min_bbox_area_ratio),
+        "max_bbox_area_ratio_filter": float(max_bbox_area_ratio_filter),
         "short_track_age": int(short_track_age),
         "velocity_jump_threshold": float(velocity_jump_threshold),
     }
@@ -298,6 +317,12 @@ def main() -> None:
             tracker_type=str(clip.get("tracker_type", clip.get("tracker", defaults.get("tracker_type", defaults.get("tracker", "simple_iou"))))),
             short_track_age=int(clip.get("min_track_age", defaults.get("min_track_age", 1))),
             velocity_jump_threshold=float(clip.get("max_velocity_delta_norm", defaults.get("max_velocity_delta_norm", 0.0))),
+            min_confidence=float(clip.get("confidence_threshold", defaults.get("confidence_threshold", 0.0))),
+            min_bbox_area_ratio=float(clip.get("min_bbox_area_ratio", defaults.get("min_bbox_area_ratio", 0.0))),
+            max_bbox_area_ratio_filter=float(clip.get("max_bbox_area_ratio", defaults.get("max_bbox_area_ratio", 1.0))),
+            sort_second_stage_iou=float(clip.get("sort_second_stage_iou", defaults.get("sort_second_stage_iou", 0.15))),
+            sort_high_confidence=float(clip.get("sort_high_confidence", defaults.get("sort_high_confidence", 0.5))),
+            sort_max_center_distance=float(clip.get("sort_max_center_distance", defaults.get("sort_max_center_distance", 180.0))),
         )
         manifest["clips"].append(clip_record)
 

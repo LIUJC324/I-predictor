@@ -9,6 +9,7 @@ Run scripts from the repository root.
 - `build_diagnostic_set.py`: rebuild the fixed public-video diagnostic set.
 - `audit_prediction_artifacts.py`: check diagnostic artifacts, checkpoints, horizon, and coordinate-domain assumptions.
 - `run_baseline_comparison.py`: compare model metrics with constant-velocity baseline.
+- `run_tracker_ab.py`: compare `simple_iou` and `sort_like` on existing diagnostic `frames.jsonl`.
 - `render_diagnostic_ab_videos.py`: render history, constant velocity, KITTI checkpoint, and target-domain checkpoint into one A/B video.
 
 ## Data Conversion
@@ -27,6 +28,7 @@ Run scripts from the repository root.
 
 - `train_motion_predictor.py`: train or finetune from YAML config.
 - `eval_motion_predictor.py`: evaluate a checkpoint with ADE/FDE and constant-velocity metrics.
+- `calibrate_uncertainty_threshold.py`: estimate serving no-predict uncertainty thresholds on validation samples.
 - `demo_motion_predictor.py`: run a single sample through the model.
 - `predict_from_frames.py`: run the serving pipeline on standardized frame JSONL and write prediction JSONL.
 - `generate_model_effect_video.py`: render one checkpoint on one raw video.

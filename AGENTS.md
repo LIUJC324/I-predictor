@@ -26,6 +26,8 @@ python scripts/predict_from_frames.py --frames outputs/smoke_tests/latest_frames
 
 修改数据转换、tracker、dataset、模型 forward 或 serving 接口后，至少运行 `python scripts/health_check.py --profile core`。涉及 checkpoint、诊断集或指标结论时，运行 `python scripts/health_check.py --profile full --device auto`。正式训练前优先使用 `scripts/split_motion_samples.py` 做 session 级 train/val/test 划分，避免轨迹泄漏。所有新实验结果写入 `outputs/`，不要写入源码目录。
 
+涉及 tracker 鲁棒性时运行 `python scripts/run_tracker_ab.py --config configs/diagnostic_set.yaml`，只比较 tracker 变量，不重跑 YOLO。涉及 no-predict 策略时运行 `python scripts/calibrate_uncertainty_threshold.py --config configs/target_domain_finetune.yaml --checkpoint outputs/train_runs/run_20260624_010107/best.pt --device auto`，并把推荐阈值写入实验记录。
+
 ## 提交与拉取请求规范
 
 提交信息使用简短中文祈使句或 conventional 前缀，例如 `feat: 增加统一推理接口`、`docs: 更新项目运行说明`。每次提交保持范围清晰：说明改动的流水线阶段、涉及配置、运行过的检查命令和关键指标变化。PR 应包含问题背景、主要改动、验证命令、受影响数据/配置，以及必要的输出路径或截图。

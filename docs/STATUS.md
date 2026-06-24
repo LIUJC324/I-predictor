@@ -15,6 +15,9 @@
 9. 建立了项目级健康检查脚本 `scripts/health_check.py`，区分无外部数据的 `core` 检查和本机完整回归的 `full` 检查。
 10. 新增可选 `sort_like` tracker，与默认 `simple_iou` 保持同一输出结构，便于跟踪鲁棒性 A/B。
 11. 新增 `src/serving/` 推理管线和 `scripts/predict_from_frames.py`，可从标准化检测帧输出统一预测 JSONL。
+12. 新增 `scripts/run_tracker_ab.py`，可在固定诊断集既有 `frames.jsonl` 上自动比较 `simple_iou` 与 `sort_like`，不重跑 YOLO、不改 checkpoint。
+13. 固化目标域 session 级 train/val/test 划分，新增 `configs/target_domain_finetune_session_split.yaml`。
+14. 新增 `scripts/calibrate_uncertainty_threshold.py`，用于在验证集上标定 serving no-predict 的不确定度阈值。
 
 ## 当前可复现结果
 
@@ -33,10 +36,18 @@
 
 这说明当前 target-domain checkpoint 在同域验证上明显优于常速度 baseline。
 
+新增鲁棒性检查结果：
+
+- Session split: train `7711`、val `234`、test `1453`，划分 manifest 位于 `datasets/motion_samples/open_mixkit_pack/splits/motion_samples_split_manifest.json`。
+- Tracker A/B: `sort_like` 在 `day_highway` 和 `night_traffic` 上降低短轨迹比例；`crowded_intersection` 的 ID switch proxy 从 `105` 增至 `111`，因此暂不替换默认 tracker。
+- Uncertainty calibration: 推荐 `max_mean_uncertainty=57.9563`，保留率 `75.02%`，保留样本 FDE `12.8281`，拒绝样本 FDE `20.4892`。
+
 ## 当前可展示内容
 
 - `python scripts/health_check.py --profile core`：基础链路、脚本编译和 smoke 自检。
 - `python scripts/run_baseline_comparison.py --config configs/baseline_comparison.yaml --device auto`：指标复现。
+- `python scripts/run_tracker_ab.py --config configs/diagnostic_set.yaml`：固定诊断集 tracker A/B。
+- `python scripts/calibrate_uncertainty_threshold.py --config configs/target_domain_finetune.yaml --checkpoint outputs/train_runs/run_20260624_010107/best.pt --device auto`：不确定度阈值校准。
 - `python scripts/predict_from_frames.py --frames <frames.jsonl> --checkpoint <best.pt> --output <predictions.jsonl>`：统一推理输出。
 - `python scripts/render_diagnostic_ab_videos.py --config configs/diagnostic_set.yaml`：生成三段 A/B 效果视频。
 - `outputs/effect_videos/diagnostic_ab/`：当前展示视频输出目录。
@@ -51,7 +62,7 @@
 
 ## 下一步优先级
 
-1. 先把 `simple_iou` 与 `sort_like` 在固定诊断集上做单变量 A/B。
-2. 固化按 session 的 train/val/test 数据划分，不用随机划分做最终结论。
-3. 完善 prediction_status 和 uncertainty 的阈值策略，让低质量输入可控退化。
+1. 保留 `simple_iou` 默认值，针对拥挤场景继续调过滤阈值和 track lifecycle。
+2. 用 session split 配置重新做一次短轮目标域微调，和历史随机划分指标分开记录。
+3. 将 `max_mean_uncertainty≈57.96` 作为 no-predict 初始候选阈值，在更多定性视频上验证误拒绝比例。
 4. 在数据和 tracker 稳定后，再考虑轻量邻居上下文或多假设输出头。

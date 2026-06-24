@@ -76,6 +76,13 @@ python scripts/split_motion_samples.py `
 - 每个 split 都有样本。
 - 类别分布和 history/future 长度符合预期。
 
+当前固定划分结果：
+
+- train: `7711`
+- val: `234`
+- test: `1453`
+- 配置入口：`configs/target_domain_finetune_session_split.yaml`
+
 ## 5. Artifact Audit
 
 ```powershell
@@ -119,7 +126,8 @@ python scripts/predict_from_frames.py `
   --checkpoint outputs/train_runs/run_20260624_010107/best.pt `
   --output outputs/diagnostics/day_highway_predictions.jsonl `
   --coordinate-frame pixel `
-  --tracker-type simple_iou
+  --tracker-type sort_like `
+  --device auto
 ```
 
 检查内容：
@@ -127,6 +135,9 @@ python scripts/predict_from_frames.py `
 - 输出 JSONL 中每行包含 `coordinate_frame`、`prediction_status`、`future_points`、`uncertainty` 和 `quality_diagnostics`。
 - 低质量轨迹应输出 `history_too_short`、`track_too_young`、`large_bbox`、`velocity_jump` 或 `high_uncertainty`，而不是强行输出预测线。
 - 若使用 `--coordinate-frame ground_plane`，必须传入 9 个数的 `--homography`。
+- 命令行 summary 应包含 `num_tracks`、`prediction_status_counts`、`ok_ratio` 和 `no_predict_ratio`。
+
+当前 day_highway sort_like 回归结果：`num_tracks=93`、`ok_ratio=0.6667`、`no_predict_ratio=0.3333`。
 
 ## 8. 三路 A/B 视频
 
@@ -152,14 +163,13 @@ python scripts/render_diagnostic_ab_videos.py --config configs/diagnostic_set.ya
 只改变 tracker 类型，其他参数保持一致：
 
 ```powershell
-python scripts/rebuild_motion_samples_from_frames.py `
-  --input outputs/diagnostics/public_video_v1/night_traffic/frames.jsonl `
-  --output outputs/diagnostics/public_video_v1/night_traffic/motion_samples_sort_like.jsonl `
-  --tracker-type sort_like `
-  --history 8 `
-  --future 5 `
-  --min-track-age 8
+python scripts/run_tracker_ab.py --config configs/diagnostic_set.yaml
 ```
+
+输出：
+
+- `outputs/diagnostics/tracker_ab/tracker_ab.json`
+- `outputs/diagnostics/tracker_ab/tracker_ab.md`
 
 对比重点：
 
@@ -167,7 +177,25 @@ python scripts/rebuild_motion_samples_from_frames.py `
 - `velocity_jump_count` 和 `id_switch_proxy_count` 是否下降。
 - 同一 checkpoint 下预测是否更稳定。
 
-## 10. 人工检查清单
+当前结论：`sort_like` 在白天和夜间场景更稳，但拥挤路口 ID switch proxy 变差，下一轮仍保留 `simple_iou` 为默认值。
+
+## 10. Uncertainty 阈值校准
+
+```powershell
+python scripts/calibrate_uncertainty_threshold.py `
+  --config configs/target_domain_finetune.yaml `
+  --checkpoint outputs/train_runs/run_20260624_010107/best.pt `
+  --device auto
+```
+
+输出：
+
+- `outputs/diagnostics/uncertainty_calibration.json`
+- `outputs/diagnostics/uncertainty_calibration.md`
+
+当前推荐 `max_mean_uncertainty=57.9563`。该阈值只作为 serving no-predict 的初始建议，不改变训练目标或模型结构。
+
+## 11. 人工检查清单
 
 每次展示前至少检查：
 
@@ -177,7 +205,7 @@ python scripts/rebuild_motion_samples_from_frames.py `
 4. target-domain 绿色轨迹是否整体比 KITTI 橙色轨迹更贴近伪标签趋势。
 5. `baseline_comparison.md` 与展示 checkpoint 路径一致。
 
-## 11. 不要误读的内容
+## 12. 不要误读的内容
 
 - 公开视频伪标签不是人工真值，不能作为安全指标。
 - 像素轨迹不是世界坐标，不能直接作为车辆控制轨迹。

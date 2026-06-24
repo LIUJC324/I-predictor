@@ -92,6 +92,11 @@ python scripts/split_motion_samples.py `
   --test-ratio 0.15
 ```
 
+已固化的目标域 session 划分配置：
+
+- `configs/target_domain_finetune_session_split.yaml`
+- 输出 manifest：`datasets/motion_samples/open_mixkit_pack/splits/motion_samples_split_manifest.json`
+
 训练模型：
 
 ```powershell
@@ -115,6 +120,30 @@ python scripts/predict_from_frames.py `
   --tracker-type simple_iou
 ```
 
+固定诊断集上的 tracker A/B：
+
+```powershell
+python scripts/run_tracker_ab.py --config configs/diagnostic_set.yaml
+```
+
+输出：
+
+- `outputs/diagnostics/tracker_ab/tracker_ab.json`
+- `outputs/diagnostics/tracker_ab/tracker_ab.md`
+
+当前结论：`sort_like` 在白天道路和夜间道路上降低短轨迹比例，但在拥挤路口的 ID switch proxy 变差。因此默认仍保留 `simple_iou`，`sort_like` 先作为下一轮伪标签生成候选方案。
+
+不确定度阈值校准：
+
+```powershell
+python scripts/calibrate_uncertainty_threshold.py `
+  --config configs/target_domain_finetune.yaml `
+  --checkpoint outputs/train_runs/run_20260624_010107/best.pt `
+  --device auto
+```
+
+当前推荐 `max_mean_uncertainty` 约为 `57.96`，保留率约 `75%`；被拒绝样本的 FDE 明显更高，适合作为 serving no-predict 策略的初始阈值。
+
 ## Tracker 与输出语义
 
 `tracker_type` 支持：
@@ -127,6 +156,7 @@ python scripts/predict_from_frames.py `
 - `coordinate_frame`：`pixel`、`agent_centric` 或 `ground_plane`。
 - `prediction_status`：`ok`、`history_too_short`、`track_too_young`、`large_bbox`、`velocity_jump` 或 `high_uncertainty`。
 - `quality_diagnostics`：置信度、track age、miss streak、bbox 面积比例、速度跳变、拥挤重叠 proxy。
+- prediction summary：总 track 数、`prediction_status_counts`、`ok_ratio` 和 `no_predict_ratio`。
 
 下游系统应根据 `prediction_status` 判断是否使用预测结果，而不是盲目信任每条轨迹。
 

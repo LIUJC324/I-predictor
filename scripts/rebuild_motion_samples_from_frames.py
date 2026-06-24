@@ -92,6 +92,12 @@ def main() -> None:
         max_history=max(args.history + args.future, 32),
         short_track_age=args.min_track_age,
         velocity_jump_threshold=args.max_velocity_delta_norm,
+        min_confidence=args.min_confidence,
+        min_bbox_area_ratio=args.min_bbox_area_ratio,
+        max_bbox_area_ratio_filter=args.max_bbox_area_ratio,
+        sort_second_stage_iou=args.sort_second_stage_iou,
+        sort_high_confidence=args.sort_high_confidence,
+        sort_max_center_distance=args.sort_max_center_distance,
     )
     print(
         json.dumps(

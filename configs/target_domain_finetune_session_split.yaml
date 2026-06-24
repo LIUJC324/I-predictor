@@ -1,0 +1,51 @@
+# Target-domain public-video finetune config with explicit session-level split.
+# Build split files first:
+#   python scripts/split_motion_samples.py --input datasets/motion_samples/open_mixkit_pack/merged_motion_samples_occlproxy.jsonl --output-dir datasets/motion_samples/open_mixkit_pack/splits
+project_name: i_predictor_public_video_target_finetune_session_split_v2
+seed: 42
+
+data:
+  train_samples_path: ./datasets/motion_samples/open_mixkit_pack/splits/motion_samples_train.jsonl
+  val_samples_path: ./datasets/motion_samples/open_mixkit_pack/splits/motion_samples_val.jsonl
+  test_samples_path: ./datasets/motion_samples/open_mixkit_pack/splits/motion_samples_test.jsonl
+  split_manifest: ./datasets/motion_samples/open_mixkit_pack/splits/motion_samples_split_manifest.json
+  split_mode: explicit_files
+  spatial_size: 32
+  spatial_channels: 6
+  motion_dt: 0.1
+  quality_feature_schema: legacy_v1
+  log_constant_velocity_baseline: true
+
+model:
+  architecture: transformer_fusion
+  state_dim: 10
+  quality_dim: 6
+  error_dim: 4
+  hidden_dim: 128
+  future_steps: 5
+  spatial_channels: 6
+  transformer_layers: 3
+  transformer_heads: 8
+  transformer_ff_dim: 512
+  dropout: 0.1
+  max_history_len: 32
+
+train:
+  epochs: 12
+  batch_size: 16
+  num_workers: 0
+  lr: 0.00005
+  weight_decay: 0.0001
+  point_loss_weight: 1.0
+  velocity_loss_weight: 0.2
+  uncertainty_loss_weight: 0.0
+  lr_scheduler: cosine
+  warmup_epochs: 1
+  min_lr_ratio: 0.1
+  grad_clip_norm: 1.0
+  early_stop_patience: 0
+  tensorboard: false
+  amp: true
+  device: auto
+  resume_from: outputs/train_runs/run_20260420_234823/best.pt
+  output_dir: ./outputs/train_runs
