@@ -2,100 +2,107 @@
 
 更新时间：2026-06-24
 
-当前已经完成 target-domain public-video 微调，并在同域验证上明显优于常速度 baseline：FDE `14.9319` vs `64.6539`。因此近期不继续盲目加训，也不重写 `TransformerFusionPredictor` 主干。
+当前项目已经具备标准化数据结构、轻量 tracker、`TransformerFusionPredictor`、KITTI/公开视频像素域 checkpoint、baseline comparison 和诊断视频链路。下一阶段目标不是单纯优化展示效果，而是把项目推进为完整可运行、可复现、可评估、可扩展的智驾场景人车轨迹预测系统。
 
-## 当前基线
+## 阶段 1：工程可运行性固化
 
-- 主展示 checkpoint: `outputs/train_runs/run_20260624_010107/best.pt`
-- KITTI baseline checkpoint: `outputs/train_runs/run_20260420_234823/best.pt`
-- 诊断集配置: `configs/diagnostic_set.yaml`
-- 指标对比配置: `configs/baseline_comparison.yaml`
-- A/B 输出目录: `outputs/effect_videos/diagnostic_ab/`
+已落地：
 
-## 阶段 1：冻结展示闭环
-
-目标：确保每轮效果视频都可复现。
-
-保留并固定：
-
-- 3 段诊断视频
-- YOLO 权重和置信度
-- tracker 参数
-- bbox/track/速度过滤阈值
-- checkpoint 路径
-- 输出目录和命令记录
+- `requirements.txt` 作为环境安装入口。
+- `scripts/health_check.py --profile core` 覆盖编译和 smoke。
+- `scripts/health_check.py --profile full` 覆盖 artifact audit 和 baseline comparison。
+- README 明确主流程：检测结果/视频 → frames JSONL → tracks → motion samples → train/eval → prediction output。
 
 验收：
 
 ```powershell
-python scripts/build_diagnostic_set.py --config configs/diagnostic_set.yaml
-python scripts/audit_prediction_artifacts.py --config configs/diagnostic_set.yaml --output-json outputs/diagnostics/artifact_audit.json --output-md outputs/diagnostics/artifact_audit.md
+python scripts/health_check.py --profile core
 ```
 
-`artifact_audit.md` 应无 warning。
+新环境无需下载大数据或权重即可验证基础链路。
 
-## 阶段 2：优先改 tracker 与输入质量
+## 阶段 2：数据与评估体系升级
 
-当前主要问题不是模型指标，而是视频观感中的输入链路问题：
+下一步优先：
 
-- 近景大框
-- ID 抖动
-- 短轨迹误触发
-- 夜间低光和拥挤遮挡
-
-下一步优先做：
-
-1. 保留 `SimpleTrackManager` 作为 baseline。
-2. 引入可选 stronger tracker，例如 SORT/ByteTrack 类方案。
-3. 记录 track 数、短轨迹比例、最大 bbox 占比、速度跳变次数。
-4. 做单变量 A/B：只改 tracker 或只改过滤阈值。
+1. 用 `scripts/split_motion_samples.py` 或 `split_mode=by_session` 固化训练/验证/测试划分，避免同一视频或同一轨迹泄漏。
+2. 为公开视频伪标签标记用途：可训练、仅验证、仅定性观察。
+3. 分场景统计指标：白天、夜间、拥挤、近景大框、短轨迹、低置信度。
+4. 每个 checkpoint 记录数据域、坐标系、样本数、配置、指标和命令。
 
 验收：
 
-```powershell
-python scripts/render_diagnostic_ab_videos.py --config configs/diagnostic_set.yaml
-```
+- 每个结果都能追溯到 `configs/`、checkpoint、数据版本和输出目录。
+- 最终结论不依赖随机划分或单段视频。
 
-人工检查夜间和拥挤场景，确认近景大框少画预测线、短轨迹少触发。
+## 阶段 3：跟踪鲁棒性增强
 
-## 阶段 3：必要时重建伪标签并微调
+已落地：
 
-只有当 tracker 或过滤策略发生明显变化，才重新生成 motion samples 并考虑微调。
+- `tracker_type: simple_iou | sort_like`。
+- `sort_like` 使用常速度预测框、中心距离门控和低置信二阶段匹配。
+- 诊断统计包含短轨迹比例、bbox 占比、速度跳变和 ID switch proxy。
 
-推荐流程：
+下一步：
 
-```powershell
-python scripts/build_diagnostic_set.py --config configs/diagnostic_set.yaml
-python scripts/train_motion_predictor.py --config configs/target_domain_finetune.yaml --reinit-schedule
-python scripts/run_baseline_comparison.py --config configs/baseline_comparison.yaml --device auto
-```
+1. 在固定诊断集上只切换 `tracker_type` 做 A/B。
+2. 如果 `sort_like` 更稳定，再用它重建伪标签训练集。
+3. 若拥挤场景仍明显抖动，再考虑引入外部 ByteTrack/SORT 实现。
 
 验收：
 
-- target-domain FDE 不低于当前基线。
-- 至少 2 段诊断视频主观观感改善。
-- 失败案例被记录到答辩材料中。
+- 同一模型下，夜间和拥挤场景短轨迹比例下降。
+- `velocity_jump_count` 和 `id_switch_proxy_count` 不高于 `simple_iou`。
 
-## 阶段 4：最后再考虑模型小改
+## 阶段 4：预测模型实用性增强
 
-只有在完成 tracker/filter 修复后，target-domain checkpoint 仍系统性输给常速度 baseline，才考虑模型结构改动。
+已落地：
 
-优先级：
+- `TrajectoryPrediction` 增加 `coordinate_frame`、`prediction_status`、`history_points` 和 `quality_diagnostics`。
+- `src/serving/` 支持低质量输入输出 no-predict 状态，而不是盲目输出轨迹。
 
-1. 加轻量邻居上下文：最近 K 个邻居的相对位置和速度摘要。
-2. 增加多假设输出头或更合理的不确定度监督。
-3. 暂不切换大型端到端预测框架，避免把检测/跟踪问题误判成模型主干问题。
+下一步：
 
-## 每轮实验记录格式
+1. 用验证集标定 `max_mean_uncertainty` 阈值。
+2. 加轻量邻居上下文：最近 K 个目标的相对位置、速度、类别和距离摘要。
+3. 必要时增加多假设输出头，但不切换大型端到端框架。
 
-每轮实验至少记录：
+验收：
 
-- 日期
-- 变更变量
-- 配置文件
-- checkpoint
-- 数据域
-- ADE/FDE/CV 指标
-- A/B 视频路径
-- 主观问题描述
-- 是否进入下一轮
+- 模型 ADE/FDE 优于常速度 baseline。
+- 低质量输入下错误预测减少，`prediction_status` 分布可解释。
+
+## 阶段 5：坐标表达走向实用
+
+已落地：
+
+- `coordinate_frame` 明确区分 `pixel`、`agent_centric`、`ground_plane`。
+- `src/serving/coordinates.py` 提供 homography 像素到地面坐标映射。
+
+下一步：
+
+1. 为自采固定机位视频补充相机标定或手工 homography。
+2. 对比 pixel 输出和 ground-plane 输出的稳定性。
+3. 文档中持续避免把未标定像素轨迹解释为米制轨迹。
+
+验收：
+
+- 无标定时只输出 `pixel`。
+- 有标定时 `ground_plane` 输出可用于近似风险距离分析。
+
+## 阶段 6：运行接口与系统接入
+
+已落地：
+
+- `MotionPredictionPipeline` 封装 tracker、模型推理和统一输出。
+- `scripts/predict_from_frames.py` 可从标准化 frames JSONL 输出 prediction JSONL。
+
+下一步：
+
+1. 给上游检测系统定义最小回调样例。
+2. 增加长视频流式运行测试。
+3. 在服务接口上补充性能统计：FPS、平均活跃 track 数、no-predict 比例。
+
+验收：
+
+- 项目既能命令行离线运行，也能作为 Python 包被上游系统调用。

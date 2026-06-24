@@ -1,34 +1,35 @@
-# Repository Guidelines
+# 仓库协作指南
 
-## Project Structure & Module Organization
+## 项目结构与模块组织
 
-This repository is a Python motion-prediction project. Core reusable code lives in `src/`: `src/data/` defines frame, detection, and trajectory structures; `src/tracking/` contains tracking-by-detection logic; `src/prediction/` contains datasets, metrics, and model code, including `models/transformer_fusion_predictor.py`; `src/serving/` is reserved for serving interfaces. Operational scripts live in `scripts/`, training and evaluation YAML files in `configs/`, project notes in `docs/`, generated artifacts in `outputs/`, and local datasets in `datasets/`.
+本仓库是面向智驾场景的人车轨迹预测项目。核心可复用代码位于 `src/`：`src/data/` 定义检测帧、轨迹观测、样本和预测输出结构；`src/tracking/` 提供 `simple_iou` 与 `sort_like` tracker；`src/prediction/` 包含数据集、指标和 `TransformerFusionPredictor`；`src/serving/` 封装离线/在线推理管线与坐标转换。运行脚本位于 `scripts/`，配置位于 `configs/`，说明文档位于 `docs/`。`outputs/` 和 `datasets/` 是本地工作目录，默认不提交。
 
-## Build, Test, and Development Commands
+## 构建、测试与开发命令
 
-Run commands from the repository root.
+从仓库根目录执行命令：
 
-```bash
-python scripts/smoke_test_pipeline.py
+```powershell
+python scripts/health_check.py --profile core
+python scripts/health_check.py --profile full --device auto
 python scripts/train_motion_predictor.py --config configs/default_motion_predictor.yaml
-python scripts/eval_motion_predictor.py --config configs/regression/kitti_eval_run_20260416_173002.yaml
-tensorboard --logdir outputs/train_runs
+python scripts/run_baseline_comparison.py --config configs/baseline_comparison.yaml --device auto
+python scripts/predict_from_frames.py --frames outputs/smoke_tests/latest_frames.jsonl --checkpoint outputs/train_runs/run_20260624_010107/best.pt --output outputs/smoke_tests/predictions.jsonl
 ```
 
-`smoke_test_pipeline.py` validates the end-to-end frame-to-sample pipeline and writes under `outputs/smoke_tests/`. The training command starts the default Transformer fusion baseline. Evaluation configs under `configs/regression/` capture known regression runs. TensorBoard is useful when a run enables logging.
+`core` 健康检查覆盖编译和 smoke 链路；`full` 会额外运行 artifact audit 与 baseline comparison。训练、评估和预测命令都应优先使用 `configs/` 中可追溯的配置。
 
-## Coding Style & Naming Conventions
+## 代码风格与命名约定
 
-Use Python 3 with 4-space indentation, type hints, and small, focused modules. Follow existing patterns: `snake_case` for functions, variables, scripts, and YAML keys; `PascalCase` for classes; dataclasses with `slots=True` for structured payloads. Prefer explicit conversions and validation at data boundaries, as in `src/data/structures.py`. Keep script names action-oriented, for example `prepare_motion_samples_from_yolo.py` or `train_motion_predictor.py`.
+使用 Python 3、4 空格缩进、类型标注和小型聚焦模块。函数、变量、脚本名和 YAML 键使用 `snake_case`，类名使用 `PascalCase`。结构化载荷优先使用 `@dataclass(slots=True)`。数据边界要显式校验和转换，参考 `src/data/structures.py`。新增脚本命名应描述动作，例如 `split_motion_samples.py`、`predict_from_frames.py`。
 
-## Testing Guidelines
+## 测试与评估规范
 
-There is no dedicated `pytest` suite or coverage gate yet. Use the smoke pipeline before and after changes that touch data conversion, tracking, datasets, or model forward paths. For model changes, add or run a small evaluation config and record outputs under `outputs/`, not in source directories. If adding unit tests, place them under `tests/` and name files `test_*.py`.
+修改数据转换、tracker、dataset、模型 forward 或 serving 接口后，至少运行 `python scripts/health_check.py --profile core`。涉及 checkpoint、诊断集或指标结论时，运行 `python scripts/health_check.py --profile full --device auto`。正式训练前优先使用 `scripts/split_motion_samples.py` 做 session 级 train/val/test 划分，避免轨迹泄漏。所有新实验结果写入 `outputs/`，不要写入源码目录。
 
-## Commit & Pull Request Guidelines
+## 提交与拉取请求规范
 
-Recent history uses short conventional-style prefixes such as `feat:` and `chore:`. Keep commits scoped and imperative, for example `feat: add kitti regression config`. Pull requests should describe the changed pipeline stage, list commands run, mention affected configs or datasets, and include metrics, logs, or screenshots for training/evaluation changes.
+提交信息使用简短中文祈使句或 conventional 前缀，例如 `feat: 增加统一推理接口`、`docs: 更新项目运行说明`。每次提交保持范围清晰：说明改动的流水线阶段、涉及配置、运行过的检查命令和关键指标变化。PR 应包含问题背景、主要改动、验证命令、受影响数据/配置，以及必要的输出路径或截图。
 
-## Security & Configuration Tips
+## 安全与配置提示
 
-Do not commit generated outputs, private datasets, credentials, or large model artifacts unless they are intentional project assets. Treat `datasets/` and `outputs/` as local working areas. Keep reusable defaults in `configs/`, and document any new required input schema in `docs/`.
+不要提交私有数据集、生成视频、训练输出、凭据或大模型权重，除非它们是明确需要版本管理的项目资产。`datasets/`、`outputs/`、`weights/`、`checkpoints/` 视为本地工作区。新增坐标系、输入格式或输出 schema 时，必须同步更新 README 或 `docs/` 中的说明。

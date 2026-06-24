@@ -13,6 +13,7 @@
 3. 融合时间、空间和模态质量信息
 4. 用演进式自适应机制动态调整融合策略
 5. 输出未来若干时刻的运动轨迹与辅助解释信息
+6. 在输入质量不足时输出可解释的 no-predict/low-confidence 状态
 
 ## 3. 任务范围
 
@@ -90,6 +91,20 @@
 3. `future_velocities`
 4. `fusion_weights`
 5. `uncertainty`
+6. `coordinate_frame`
+7. `prediction_status`
+8. `quality_diagnostics`
+
+`coordinate_frame` 必须显式标记为 `pixel`、`agent_centric` 或 `ground_plane`。没有相机标定时，系统不得把像素轨迹解释成真实世界米制轨迹。
+
+`prediction_status` 至少覆盖：
+
+1. `ok`
+2. `history_too_short`
+3. `track_too_young`
+4. `large_bbox`
+5. `velocity_jump`
+6. `high_uncertainty`
 
 ## 6. 算法需求
 
@@ -100,6 +115,7 @@
 3. 明确包含空间特征编码器
 4. 明确包含质量特征编码器
 5. 明确包含演进式自适应门控
+6. 明确包含输入质量诊断和低质量拒绝预测策略
 
 ## 7. 工程需求
 
@@ -111,6 +127,8 @@
 4. 训练脚本
 5. demo 脚本
 6. 基本评估指标
+7. 项目级健康检查脚本
+8. 可被上游检测系统调用的最小推理接口
 
 ## 8. 结果需求
 
@@ -127,3 +145,4 @@
 2. 引入更强的多目标交互
 3. 提升预测稳定性与泛化能力
 4. 形成可展示、可答辩、可对比的完整系统
+5. 在固定机位或有标定场景下支持近似地面坐标输出

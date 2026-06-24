@@ -20,7 +20,7 @@ os.environ.setdefault("YOLO_CONFIG_DIR", str(YOLO_CONFIG_DIR))
 
 from src.data.structures import DetectionObservation, FrameDetections, TrackObservation
 from src.prediction.models import build_motion_predictor
-from src.tracking.tracker import SimpleTrackManager
+from src.tracking.tracker import build_track_manager
 
 
 # 与训练/评测产物一致：成片默认落在 outputs/ 下（整目录通常 .gitignore）
@@ -67,7 +67,11 @@ def parse_args() -> argparse.Namespace:
         default=2500.0,
         help="Do not draw predictions when the last velocity jump exceeds this px/s threshold; <=0 disables.",
     )
-    parser.add_argument("--tracker-iou-thres", type=float, default=0.25, help="IoU threshold for simple tracker.")
+    parser.add_argument("--tracker-type", choices=("simple_iou", "sort_like"), default="simple_iou", help="Tracker backend.")
+    parser.add_argument("--tracker-iou-thres", type=float, default=0.25, help="Tracker association IoU threshold.")
+    parser.add_argument("--sort-second-stage-iou", type=float, default=0.15, help="Low-confidence second-stage IoU for sort_like tracker.")
+    parser.add_argument("--sort-high-confidence", type=float, default=0.5, help="High-confidence threshold for sort_like matching.")
+    parser.add_argument("--sort-max-center-distance", type=float, default=180.0, help="Max predicted-center distance for sort_like matching.")
     parser.add_argument("--history-size", type=int, default=8, help="History length for predictor input.")
     parser.add_argument("--max-frames", type=int, default=600, help="Maximum frames to render.")
     parser.add_argument("--out-fps", type=float, default=0.0, help="Output FPS (<=0 means use input FPS, or 25 if unknown).")
@@ -382,10 +386,14 @@ def main() -> None:
     predictor.eval()
 
     detector = YOLO(args.yolo_model)
-    tracker = SimpleTrackManager(
+    tracker = build_track_manager(
+        tracker_type=args.tracker_type,
         iou_threshold=args.tracker_iou_thres,
         max_missed_frames=8,
         max_history=max(args.history_size + future_steps, 32),
+        second_stage_iou_threshold=args.sort_second_stage_iou,
+        high_confidence_threshold=args.sort_high_confidence,
+        max_center_distance=args.sort_max_center_distance,
     )
 
     cap = cv2.VideoCapture(str(args.video.resolve()))
@@ -627,6 +635,7 @@ def main() -> None:
             "device": str(device),
             "device_note": device_note,
             "spatial_source": str(args.spatial_source),
+            "tracker_type": str(args.tracker_type),
             "velocity_smooth": int(args.velocity_smooth),
             "num_tracks": num_tracks,
             "short_track_ratio": 0.0 if num_tracks == 0 else short_tracks / num_tracks,

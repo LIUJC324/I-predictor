@@ -27,6 +27,7 @@ from scripts.build_motion_prediction_dataset import (  # noqa: E402
     load_frames,
     save_samples,
 )
+from scripts.build_diagnostic_set import summarize_track_diagnostics  # noqa: E402
 
 
 def parse_args() -> argparse.Namespace:
@@ -39,7 +40,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--history", type=int, default=8, help="History length per sample.")
     p.add_argument("--future", type=int, default=5, help="Future length per sample.")
     p.add_argument("--iou-threshold", type=float, default=0.3, help="Tracker association IoU threshold.")
+    p.add_argument("--tracker-type", choices=("simple_iou", "sort_like"), default="simple_iou", help="Tracker backend.")
     p.add_argument("--max-missed-frames", type=int, default=6, help="Tracker max consecutive misses.")
+    p.add_argument("--sort-second-stage-iou", type=float, default=0.15)
+    p.add_argument("--sort-high-confidence", type=float, default=0.5)
+    p.add_argument("--sort-max-center-distance", type=float, default=180.0)
     p.add_argument("--min-track-age", type=int, default=1, help="Drop samples whose last history point is younger than this track age.")
     p.add_argument(
         "--max-velocity-delta-norm",
@@ -70,11 +75,24 @@ def main() -> None:
         future_size=args.future,
         iou_threshold=args.iou_threshold,
         max_missed_frames=args.max_missed_frames,
+        tracker_type=args.tracker_type,
+        sort_second_stage_iou=args.sort_second_stage_iou,
+        sort_high_confidence=args.sort_high_confidence,
+        sort_max_center_distance=args.sort_max_center_distance,
         min_track_age=args.min_track_age,
         max_bbox_area_ratio=args.max_bbox_area_ratio,
         max_velocity_delta_norm=args.max_velocity_delta_norm,
     )
     save_samples(out, samples)
+    track_diagnostics = summarize_track_diagnostics(
+        inp,
+        tracker_type=args.tracker_type,
+        iou_threshold=args.iou_threshold,
+        max_missed_frames=args.max_missed_frames,
+        max_history=max(args.history + args.future, 32),
+        short_track_age=args.min_track_age,
+        velocity_jump_threshold=args.max_velocity_delta_norm,
+    )
     print(
         json.dumps(
             {
@@ -86,6 +104,7 @@ def main() -> None:
                 "num_samples": len(samples),
                 "history": args.history,
                 "future": args.future,
+                "tracker_type": args.tracker_type,
                 "iou_threshold": args.iou_threshold,
                 "max_missed_frames": args.max_missed_frames,
                 "min_confidence": args.min_confidence,
@@ -93,6 +112,7 @@ def main() -> None:
                 "max_bbox_area_ratio": args.max_bbox_area_ratio,
                 "min_track_age": args.min_track_age,
                 "max_velocity_delta_norm": args.max_velocity_delta_norm,
+                "track_diagnostics": track_diagnostics,
             },
             ensure_ascii=False,
         )

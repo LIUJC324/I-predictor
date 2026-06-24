@@ -16,7 +16,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.data.structures import FrameDetections  # noqa: E402
-from src.tracking.tracker import SimpleTrackManager  # noqa: E402
+from src.tracking.tracker import build_track_manager, normalize_tracker_type  # noqa: E402
 
 
 def load_yaml(path: Path) -> Dict[str, Any]:
@@ -107,6 +107,7 @@ def summarize_track_diagnostics(
     iou_threshold: float,
     max_missed_frames: int,
     max_history: int,
+    tracker_type: str,
     short_track_age: int,
     velocity_jump_threshold: float,
 ) -> Dict[str, Any]:
@@ -120,7 +121,8 @@ def summarize_track_diagnostics(
             "max_bbox_area_ratio": 0.0,
             "velocity_jump_count": 0,
         }
-    tracker = SimpleTrackManager(
+    tracker = build_track_manager(
+        tracker_type=tracker_type,
         iou_threshold=iou_threshold,
         max_missed_frames=max_missed_frames,
         max_history=max_history,
@@ -130,6 +132,7 @@ def summarize_track_diagnostics(
     ages: List[float] = []
     max_bbox_area_ratio = 0.0
     velocity_jump_count = 0
+    id_switch_proxy_count = 0
     for payload in rows:
         frame = FrameDetections.from_dict(payload)
         observations = tracker.update(frame)
@@ -139,12 +142,16 @@ def summarize_track_diagnostics(
             age = float(quality.get("track_age", 0.0))
             bbox_ratio = float(quality.get("bbox_area_ratio", 0.0))
             velocity_delta = float(quality.get("velocity_delta_norm", 0.0))
+            miss_streak = float(quality.get("track_miss_streak", 0.0))
+            crowding = float(quality.get("crowding_overlap", 0.0))
             observations_by_track[track_id] += 1
             track_max_age[track_id] = max(track_max_age.get(track_id, 0.0), age)
             ages.append(age)
             max_bbox_area_ratio = max(max_bbox_area_ratio, bbox_ratio)
             if velocity_jump_threshold > 0 and velocity_delta > velocity_jump_threshold:
                 velocity_jump_count += 1
+            if miss_streak > 0 and crowding > 0.05:
+                id_switch_proxy_count += 1
     num_tracks = len(observations_by_track)
     short_tracks = sum(1 for age in track_max_age.values() if age < short_track_age)
     return {
@@ -154,6 +161,8 @@ def summarize_track_diagnostics(
         "average_track_age": 0.0 if not ages else sum(ages) / len(ages),
         "max_bbox_area_ratio": max_bbox_area_ratio,
         "velocity_jump_count": velocity_jump_count,
+        "id_switch_proxy_count": id_switch_proxy_count,
+        "tracker_type": normalize_tracker_type(tracker_type),
         "short_track_age": int(short_track_age),
         "velocity_jump_threshold": float(velocity_jump_threshold),
     }
@@ -185,10 +194,18 @@ def build_clip_command(defaults: Dict[str, Any], clip: Dict[str, Any], output_di
         str(int(clip.get("history_size", defaults.get("history_size", 8)))),
         "--future",
         str(int(clip.get("future_steps", defaults.get("future_steps", 5)))),
+        "--tracker-type",
+        str(clip.get("tracker_type", clip.get("tracker", defaults.get("tracker_type", defaults.get("tracker", "simple_iou"))))),
         "--tracker-iou-threshold",
         str(float(clip.get("tracker_iou_threshold", defaults.get("tracker_iou_threshold", 0.3)))),
         "--max-missed-frames",
         str(int(clip.get("max_missed_frames", defaults.get("max_missed_frames", 6)))),
+        "--sort-second-stage-iou",
+        str(float(clip.get("sort_second_stage_iou", defaults.get("sort_second_stage_iou", 0.15)))),
+        "--sort-high-confidence",
+        str(float(clip.get("sort_high_confidence", defaults.get("sort_high_confidence", 0.5)))),
+        "--sort-max-center-distance",
+        str(float(clip.get("sort_max_center_distance", defaults.get("sort_max_center_distance", 180.0)))),
         "--min-track-age",
         str(int(clip.get("min_track_age", defaults.get("min_track_age", 1)))),
         "--max-velocity-delta-norm",
@@ -278,6 +295,7 @@ def main() -> None:
                 + int(clip.get("future_steps", defaults.get("future_steps", 5))),
                 32,
             ),
+            tracker_type=str(clip.get("tracker_type", clip.get("tracker", defaults.get("tracker_type", defaults.get("tracker", "simple_iou"))))),
             short_track_age=int(clip.get("min_track_age", defaults.get("min_track_age", 1))),
             velocity_jump_threshold=float(clip.get("max_velocity_delta_norm", defaults.get("max_velocity_delta_norm", 0.0))),
         )

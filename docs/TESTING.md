@@ -2,7 +2,29 @@
 
 本页记录当前项目的最小验证、指标回归和视频展示检查。所有命令默认在仓库根目录执行。
 
-## 1. 基础链路烟测
+## 1. 项目健康检查
+
+新环境或每轮改动后优先运行：
+
+```powershell
+python scripts/health_check.py --profile core
+```
+
+验证内容：
+
+- `src/` 和 `scripts/` 可编译。
+- smoke pipeline 可生成标准帧、motion samples，并跑通模型 forward。
+- `simple_iou` 和 `sort_like` tracker 都能在最小样本上生成结果。
+
+本机已经具备诊断集、checkpoint 和输出目录时运行完整回归：
+
+```powershell
+python scripts/health_check.py --profile full --device auto
+```
+
+完整回归会额外运行 artifact audit 和 baseline comparison。
+
+## 2. 基础链路烟测
 
 ```powershell
 python scripts/smoke_test_pipeline.py
@@ -11,7 +33,7 @@ python scripts/smoke_test_pipeline.py
 验证内容：
 
 - 模拟检测输入可转换为 `FrameDetections`。
-- `SimpleTrackManager` 可生成轨迹、速度和质量特征。
+- `simple_iou` / `sort_like` tracker 可生成轨迹、速度和质量特征。
 - `build_motion_prediction_dataset.py` 可生成 `history/future` motion samples。
 - 模型 forward shape 正常。
 
@@ -21,7 +43,7 @@ python scripts/smoke_test_pipeline.py
 - `outputs/smoke_tests/latest_frames.jsonl`
 - `outputs/smoke_tests/motion_samples.jsonl`
 
-## 2. 诊断集构建
+## 3. 诊断集构建
 
 ```powershell
 python scripts/build_diagnostic_set.py --config configs/diagnostic_set.yaml
@@ -38,7 +60,23 @@ python scripts/build_diagnostic_set.py --config configs/diagnostic_set.yaml
 - `outputs/diagnostics/public_video_v1/diagnostic_manifest.json`
 - 每段视频目录下的 `frames.jsonl`、`motion_samples.jsonl`、`source_note.txt`
 
-## 3. Artifact Audit
+## 4. Session Split 检查
+
+正式训练前用 session 级划分，避免同一视频轨迹同时出现在训练和验证：
+
+```powershell
+python scripts/split_motion_samples.py `
+  --input datasets/motion_samples/open_mixkit_pack/merged_motion_samples_occlproxy.jsonl `
+  --output-dir datasets/motion_samples/open_mixkit_pack/splits
+```
+
+检查 `*_split_manifest.json`：
+
+- train/val/test 的 session 不重叠。
+- 每个 split 都有样本。
+- 类别分布和 history/future 长度符合预期。
+
+## 5. Artifact Audit
 
 ```powershell
 python scripts/audit_prediction_artifacts.py `
@@ -56,7 +94,7 @@ python scripts/audit_prediction_artifacts.py `
 
 当前期望：无 warning。
 
-## 4. Baseline Comparison
+## 6. Baseline Comparison
 
 ```powershell
 python scripts/run_baseline_comparison.py --config configs/baseline_comparison.yaml --device auto
@@ -73,7 +111,24 @@ python scripts/run_baseline_comparison.py --config configs/baseline_comparison.y
 - constant-velocity FDE: `64.6539`
 - FDE gain: `49.7219`
 
-## 5. 三路 A/B 视频
+## 7. 统一预测输出
+
+```powershell
+python scripts/predict_from_frames.py `
+  --frames outputs/diagnostics/public_video_v1/day_highway/frames.jsonl `
+  --checkpoint outputs/train_runs/run_20260624_010107/best.pt `
+  --output outputs/diagnostics/day_highway_predictions.jsonl `
+  --coordinate-frame pixel `
+  --tracker-type simple_iou
+```
+
+检查内容：
+
+- 输出 JSONL 中每行包含 `coordinate_frame`、`prediction_status`、`future_points`、`uncertainty` 和 `quality_diagnostics`。
+- 低质量轨迹应输出 `history_too_short`、`track_too_young`、`large_bbox`、`velocity_jump` 或 `high_uncertainty`，而不是强行输出预测线。
+- 若使用 `--coordinate-frame ground_plane`，必须传入 9 个数的 `--homography`。
+
+## 8. 三路 A/B 视频
 
 ```powershell
 python scripts/render_diagnostic_ab_videos.py --config configs/diagnostic_set.yaml
@@ -92,7 +147,27 @@ python scripts/render_diagnostic_ab_videos.py --config configs/diagnostic_set.ya
 
 每个视频旁边会生成 `*.diagnostics.json`，记录 track 数、短轨迹比例、最大 bbox 占比、大框跳过次数和速度跳变次数。
 
-## 6. 人工检查清单
+## 9. Tracker A/B 检查
+
+只改变 tracker 类型，其他参数保持一致：
+
+```powershell
+python scripts/rebuild_motion_samples_from_frames.py `
+  --input outputs/diagnostics/public_video_v1/night_traffic/frames.jsonl `
+  --output outputs/diagnostics/public_video_v1/night_traffic/motion_samples_sort_like.jsonl `
+  --tracker-type sort_like `
+  --history 8 `
+  --future 5 `
+  --min-track-age 8
+```
+
+对比重点：
+
+- track 数和短轨迹比例是否下降。
+- `velocity_jump_count` 和 `id_switch_proxy_count` 是否下降。
+- 同一 checkpoint 下预测是否更稳定。
+
+## 10. 人工检查清单
 
 每次展示前至少检查：
 
@@ -102,7 +177,7 @@ python scripts/render_diagnostic_ab_videos.py --config configs/diagnostic_set.ya
 4. target-domain 绿色轨迹是否整体比 KITTI 橙色轨迹更贴近伪标签趋势。
 5. `baseline_comparison.md` 与展示 checkpoint 路径一致。
 
-## 7. 不要误读的内容
+## 11. 不要误读的内容
 
 - 公开视频伪标签不是人工真值，不能作为安全指标。
 - 像素轨迹不是世界坐标，不能直接作为车辆控制轨迹。

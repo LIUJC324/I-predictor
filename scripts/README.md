@@ -4,6 +4,7 @@ Run scripts from the repository root.
 
 ## Current Diagnostic Loop
 
+- `health_check.py`: project-level core/full validation entrypoint.
 - `smoke_test_pipeline.py`: minimal frame -> tracker -> sample -> model-forward smoke test.
 - `build_diagnostic_set.py`: rebuild the fixed public-video diagnostic set.
 - `audit_prediction_artifacts.py`: check diagnostic artifacts, checkpoints, horizon, and coordinate-domain assumptions.
@@ -20,12 +21,14 @@ Run scripts from the repository root.
 - `build_motion_prediction_dataset.py`: frame-level detections to motion samples.
 - `rebuild_motion_samples_from_frames.py`: rebuild samples from existing `frames.jsonl`.
 - `merge_motion_samples_jsonl.py`: merge multiple sample JSONL files.
+- `split_motion_samples.py`: split sample JSONL by session into train/val/test files.
 
 ## Training, Evaluation, And Display
 
 - `train_motion_predictor.py`: train or finetune from YAML config.
 - `eval_motion_predictor.py`: evaluate a checkpoint with ADE/FDE and constant-velocity metrics.
 - `demo_motion_predictor.py`: run a single sample through the model.
+- `predict_from_frames.py`: run the serving pipeline on standardized frame JSONL and write prediction JSONL.
 - `generate_model_effect_video.py`: render one checkpoint on one raw video.
 - `public_video_to_motion_finetune.py`: convert one public video to pseudo labels and optional finetune config/run.
 - `build_mixkit_open_video_pack.py`: batch-build the current Mixkit public-video pack.

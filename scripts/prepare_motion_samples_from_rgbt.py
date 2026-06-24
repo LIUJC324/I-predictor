@@ -35,7 +35,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--future", type=int, default=5)
     parser.add_argument("--min-confidence", type=float, default=0.0)
     parser.add_argument("--iou-threshold", type=float, default=0.3)
+    parser.add_argument("--tracker-type", choices=("simple_iou", "sort_like"), default="simple_iou")
     parser.add_argument("--max-missed-frames", type=int, default=6)
+    parser.add_argument("--sort-second-stage-iou", type=float, default=0.15)
+    parser.add_argument("--sort-high-confidence", type=float, default=0.5)
+    parser.add_argument("--sort-max-center-distance", type=float, default=180.0)
     return parser.parse_args()
 
 
@@ -62,6 +66,10 @@ def main() -> None:
         future_size=args.future,
         iou_threshold=args.iou_threshold,
         max_missed_frames=args.max_missed_frames,
+        tracker_type=args.tracker_type,
+        sort_second_stage_iou=args.sort_second_stage_iou,
+        sort_high_confidence=args.sort_high_confidence,
+        sort_max_center_distance=args.sort_max_center_distance,
     )
     save_samples(args.samples_output.resolve(), samples)
     print(
@@ -76,6 +84,7 @@ def main() -> None:
                 "num_samples": len(samples),
                 "history_size": args.history,
                 "future_size": args.future,
+                "tracker_type": args.tracker_type,
             },
             ensure_ascii=False,
         )

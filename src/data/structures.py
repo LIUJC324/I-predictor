@@ -177,14 +177,22 @@ class TrajectoryPrediction:
     future_velocities: List[List[float]] = field(default_factory=list)
     fusion_weights: Dict[str, float] = field(default_factory=dict)
     uncertainty: List[float] = field(default_factory=list)
+    coordinate_frame: str = "pixel"
+    prediction_status: str = "ok"
+    history_points: List[List[float]] = field(default_factory=list)
+    quality_diagnostics: Dict[str, float] = field(default_factory=dict)
     metadata: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "track_id": int(self.track_id),
+            "coordinate_frame": self.coordinate_frame,
+            "prediction_status": self.prediction_status,
+            "history_points": [[round(float(v), 4) for v in pair[:2]] for pair in self.history_points],
             "future_points": [[round(float(v), 4) for v in pair[:2]] for pair in self.future_points],
             "future_velocities": [[round(float(v), 6) for v in pair[:2]] for pair in self.future_velocities],
             "fusion_weights": {key: round(float(value), 6) for key, value in self.fusion_weights.items()},
             "uncertainty": [round(float(v), 6) for v in self.uncertainty],
+            "quality_diagnostics": {key: round(float(value), 6) for key, value in self.quality_diagnostics.items()},
             "metadata": dict(self.metadata),
         }

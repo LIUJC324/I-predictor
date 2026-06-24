@@ -1,145 +1,151 @@
 # i-predictor
 
-`i-predictor` 是一个面向智能驾驶展示场景的人车轨迹预测项目。项目目标不是替代上游检测器，而是在已有检测结果之上完成目标关联、历史轨迹建模、未来轨迹预测和视频叠画展示，帮助回答“场景中行人或车辆接下来可能往哪里走”。
+`i-predictor` 是一个面向智驾场景的人车轨迹预测项目。它不替代上游检测器，而是在连续检测结果之上完成目标跟踪、历史轨迹建模、未来轨迹预测、质量诊断和统一结果导出，帮助回答“行人或车辆接下来可能往哪里移动”。
 
-本项目是大创/答辩导向的原型系统，近期重点是建立可信的评估与展示闭环：固定诊断视频、固定 checkpoint、固定检测与 tracker 参数，先把数据域、坐标尺度、跟踪抖动和可视化误导排查清楚，再决定是否改模型结构。
+当前主线采用像素平面轨迹预测：输入来自 YOLO、RGBT 或 KITTI 等检测结果，经过 tracking-by-detection 获得稳定 `track_id` 和历史状态，再由 `TransformerFusionPredictor` 输出未来轨迹、速度、融合权重和不确定度。没有相机标定时，输出只解释为图像像素坐标；需要地面坐标时可通过 homography 接口显式转换。
 
-## Project Background
+## 当前状态
 
-智能驾驶感知通常先解决“现在有什么、在哪里”的问题，例如 YOLO 检测出的车辆、行人、骑行者框。轨迹预测进一步关注“未来几个时间步目标会移动到哪里”。这对风险预警、交互理解和驾驶决策都有价值。
+项目已经具备可运行闭环：
 
-当前仓库采用像素平面轨迹预测作为主展示域：输入来自视频逐帧检测框，经过轻量 tracker 得到 `track_id`、历史中心点、速度、bbox 尺寸和质量特征，再由 `TransformerFusionPredictor` 输出未来轨迹点。AV2 这类 agent-centric 米制数据只作为离线研究方向，不直接混入公开视频展示结论。
+- 标准数据结构：`FrameDetections`、`TrackObservation`、`MotionPredictionSample`、`TrajectoryPrediction`。
+- 跟踪模块：默认 `simple_iou`，可选 `sort_like` 追踪器用于鲁棒性 A/B。
+- 预测模型：`TransformerFusionPredictor`，融合历史状态、空间 patch、质量特征和误差反馈。
+- 评估链路：ADE、FDE、velocity L1、point RMSE，以及常速度 baseline。
+- 服务接口：`src/serving/` 可从标准化检测帧输出统一预测 JSONL。
 
-## Current Result
+当前固定结果保留在 `outputs/diagnostics/baseline_comparison.md`。已有 target-domain checkpoint 在同域伪标签验证上明显优于常速度 baseline，但公开视频伪标签不能等同人工真值，也不能作为安全指标。
 
-当前推荐展示模型：
+## 环境安装
 
-- checkpoint: `outputs/train_runs/run_20260624_010107/best.pt`
-- config: `configs/target_domain_finetune.yaml`
-- domain: public-video pixel pseudo-labels
+建议使用 Python 3.10+：
 
-固定 baseline 对比结果见 `outputs/diagnostics/baseline_comparison.md`：
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
 
-| Model | Domain | ADE | FDE | CV ADE | CV FDE | FDE gain |
-|---|---|---:|---:|---:|---:|---:|
-| KITTI-v2 current | KITTI pixel | 4.8673 | 8.4089 | 8.0589 | 15.4156 | 7.0067 |
-| target-domain finetune | public-video pixel | 10.1820 | 14.9319 | 39.4198 | 64.6539 | 49.7219 |
+PyTorch 的 CUDA 版本与本机驱动有关；如果默认安装不匹配，请按 PyTorch 官方安装页选择对应命令。
 
-结论：当前 target-domain checkpoint 在同域伪标签验证上明显优于常速度 baseline。视频观感仍主要受检测框质量、近景透视、ID 抖动和短轨迹误触发影响，因此下一步优先改 tracker 与展示链路，而不是重写模型主干。
-
-## Architecture
+## 仓库结构
 
 ```text
-Raw video / YOLO JSON / RGBT result / KITTI labels
-        |
-        v
-FrameDetections JSONL
-        |
-        v
-SimpleTrackManager
-        |
-        v
-MotionPredictionSample JSONL
-        |
-        v
-MotionPredictionDataset
-        |
-        v
-TransformerFusionPredictor
-        |
-        v
-ADE/FDE metrics + diagnostic videos
+configs/   训练、评估、诊断和 tracker A/B 配置
+docs/      状态、需求、测试、checkpoint 和流水线说明
+scripts/   数据转换、训练、评估、健康检查和预测入口
+src/       可复用 Python 包代码
+outputs/   本地生成产物，默认不提交
+datasets/  本地数据集和伪标签包，默认不提交
 ```
 
 核心模块：
 
-- `src/data/structures.py`: 统一数据结构，包括 detection、frame、track observation 和 motion sample。
-- `src/tracking/tracker.py`: 轻量 tracking-by-detection baseline，写入 track age、miss streak、bbox area ratio、速度跳变等质量特征。
-- `src/prediction/dataset.py`: 将 JSONL 样本转换为模型输入，支持像素域和 agent-centric 变换。
-- `src/prediction/models/transformer_fusion_predictor.py`: 当前主干模型，融合历史状态、空间 patch、质量特征和误差反馈。
-- `src/prediction/metrics.py`: ADE、FDE、velocity L1、point RMSE 等指标。
+- `src/data/structures.py`：统一输入、样本和预测输出 schema。
+- `src/tracking/tracker.py`：`simple_iou` 与 `sort_like` tracking backend。
+- `src/prediction/`：数据集、指标和模型代码。
+- `src/serving/`：有状态推理管线和坐标转换工具。
 
-## Main Features
+## 主流程
 
-- 多源输入标准化：支持 YOLO、RGBT 检测结果和 KITTI tracking 标签转换。
-- 轨迹样本构建：从连续检测帧生成 `history/future` 样本。
-- 目标域微调：从 KITTI 像素域 checkpoint 继续训练公开视频伪标签数据。
-- 固定诊断集：白天道路、夜间道路、拥挤人车混行 3 段公开视频。
-- 三路 A/B 视频：同一画面叠加历史轨迹、常速度 baseline、KITTI checkpoint 和 target-domain checkpoint。
-- 输入质量保护：支持最小置信度、最小 track age、最大 bbox 面积比例、异常速度跳变过滤。
-
-## Repository Layout
+推荐运行路径：
 
 ```text
-configs/   Training, evaluation, diagnostic, and finetune YAML files
-docs/      Planning, checkpoint matrix, testing notes, and diagnostic docs
-scripts/   Data conversion, training, evaluation, and video rendering scripts
-src/       Reusable Python package code
-outputs/   Local generated artifacts, ignored by git
-datasets/  Local datasets and pseudo-label packs, ignored by git
+原始视频 / 检测 JSON / KITTI 标签
+        -> FrameDetections JSONL
+        -> tracker
+        -> MotionPredictionSample JSONL
+        -> train/eval
+        -> TrajectoryPrediction JSONL
 ```
 
-## Quick Commands
-
-Run from the repository root.
+无外部数据的基础健康检查：
 
 ```powershell
-python scripts/smoke_test_pipeline.py
+python scripts/health_check.py --profile core
 ```
 
-Build or refresh the fixed diagnostic set:
+本机已有 checkpoint 和诊断产物时运行完整回归：
 
 ```powershell
-python scripts/build_diagnostic_set.py --config configs/diagnostic_set.yaml
+python scripts/health_check.py --profile full --device auto
 ```
 
-Audit coordinate domain, checkpoint metadata, horizon, and diagnostic artifacts:
+从 YOLO 输出构建 motion samples：
 
 ```powershell
-python scripts/audit_prediction_artifacts.py `
-  --config configs/diagnostic_set.yaml `
-  --output-json outputs/diagnostics/artifact_audit.json `
-  --output-md outputs/diagnostics/artifact_audit.md
+python scripts/prepare_motion_samples_from_yolo.py `
+  --input path\to\yolo.jsonl `
+  --frames-output outputs\example\frames.jsonl `
+  --samples-output outputs\example\motion_samples.jsonl `
+  --tracker-type simple_iou
 ```
 
-Run model-vs-constant-velocity comparison:
+正式训练前按 session 划分数据：
+
+```powershell
+python scripts/split_motion_samples.py `
+  --input datasets\motion_samples\open_mixkit_pack\merged_motion_samples_occlproxy.jsonl `
+  --output-dir datasets\motion_samples\open_mixkit_pack\splits `
+  --val-ratio 0.15 `
+  --test-ratio 0.15
+```
+
+训练模型：
+
+```powershell
+python scripts/train_motion_predictor.py --config configs/default_motion_predictor.yaml
+```
+
+复现模型与常速度 baseline 对比：
 
 ```powershell
 python scripts/run_baseline_comparison.py --config configs/baseline_comparison.yaml --device auto
 ```
 
-Render the three-way diagnostic videos:
+从标准化检测帧输出统一预测 JSONL：
 
 ```powershell
-python scripts/render_diagnostic_ab_videos.py --config configs/diagnostic_set.yaml
+python scripts/predict_from_frames.py `
+  --frames outputs\example\frames.jsonl `
+  --checkpoint outputs\train_runs\run_20260624_010107\best.pt `
+  --output outputs\example\predictions.jsonl `
+  --coordinate-frame pixel `
+  --tracker-type simple_iou
 ```
 
-Outputs of interest:
+## Tracker 与输出语义
 
-- `outputs/diagnostics/baseline_comparison.md`
-- `outputs/diagnostics/public_video_v1/diagnostic_manifest.json`
-- `outputs/effect_videos/diagnostic_ab/`
+`tracker_type` 支持：
 
-## Recommended Reading
+- `simple_iou`：可复现 baseline，使用贪心 IoU 关联。
+- `sort_like`：无额外依赖的 SORT 风格 tracker，使用常速度预测框、中心距离门控和低置信二阶段匹配。
 
-1. `AGENTS.md`: contributor guide and repo conventions.
-2. `docs/STATUS.md`: current project state and known gaps.
-3. `docs/DIAGNOSTIC_EVALUATION.md`: diagnostic set, filters, artifact audit, and A/B rendering workflow.
-4. `docs/CHECKPOINT_MATRIX.md`: checkpoint domain boundaries and safe usage.
-5. `docs/TESTING.md`: smoke tests, audits, metrics, and video checks.
-6. `docs/PLANNING.md`: staged improvement plan.
-7. `docs/PUBLIC_VIDEO_PIPELINE.md`: public-video pseudo-label and target-domain finetune workflow.
+预测输出包含：
 
-## Limitations
+- `coordinate_frame`：`pixel`、`agent_centric` 或 `ground_plane`。
+- `prediction_status`：`ok`、`history_too_short`、`track_too_young`、`large_bbox`、`velocity_jump` 或 `high_uncertainty`。
+- `quality_diagnostics`：置信度、track age、miss streak、bbox 面积比例、速度跳变、拥挤重叠 proxy。
 
-- Current tracker is still a lightweight IoU tracker; crowded scenes and occlusion still produce ID switches.
-- Public-video pseudo labels are not human-verified ground truth, so they are suitable for demo and relative regression, not safety claims.
-- Pixel-domain predictions are camera-view dependent; without calibration they should not be interpreted as metric-world planning trajectories.
-- Non-pixel or calibrated-world datasets must not be mixed into pixel-video overlays without explicit coordinate mapping.
+下游系统应根据 `prediction_status` 判断是否使用预测结果，而不是盲目信任每条轨迹。
 
-## Next Engineering Focus
+## 文档入口
 
-1. Keep `outputs/train_runs/run_20260624_010107/best.pt` as the current display baseline.
-2. Improve tracker quality and short-track filtering before changing model architecture.
-3. Record every video experiment through `configs/diagnostic_set.yaml`, `diagnostic_manifest.json`, and A/B output paths.
-4. Consider lightweight neighbor context only if the target-domain checkpoint still loses to constant velocity after tracker/input cleanup.
+建议阅读顺序：
+
+1. `AGENTS.md`：贡献规范和仓库约定。
+2. `docs/STATUS.md`：当前进度和已知短板。
+3. `docs/REQUIREMENTS.md`：项目目标和边界。
+4. `docs/TESTING.md`：健康检查、smoke、audit 和回归命令。
+5. `docs/DIAGNOSTIC_EVALUATION.md`：固定诊断集和 tracker A/B 规则。
+6. `docs/CHECKPOINT_MATRIX.md`：checkpoint 数据域和安全使用规则。
+7. `docs/PUBLIC_VIDEO_PIPELINE.md`：公开视频伪标签流程。
+8. `docs/PLANNING.md`：后续阶段路线。
+
+## 当前局限
+
+- 公开视频伪标签适合回归和相对对比，不适合作为安全认证指标。
+- 像素轨迹依赖相机视角；没有标定时不能解释为米制驾驶轨迹。
+- 当前模型只有轻量目标级上下文，更强多目标交互仍是后续工作。
+- 上游检测器质量仍然显著影响最终预测鲁棒性。

@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, field
 import math
-from typing import Deque, Dict, Iterable, List
+from typing import Deque, Dict, Iterable, List, Literal
 
 from src.data.structures import DetectionObservation, FrameDetections, TrackObservation
 
@@ -78,6 +78,9 @@ def _quality_features(
     prev_velocity_x: float = 0.0,
     prev_velocity_y: float = 0.0,
     bbox_area_ratio: float = 0.0,
+    association_score: float = 1.0,
+    predicted_center_error: float = 0.0,
+    tracker_type: str = "simple_iou",
 ) -> Dict[str, float]:
     from_detector = float(item.occlusion_score or 0.0)
     occ = max(from_detector, float(frame_overlap_proxy), float(track_miss_streak_ratio))
@@ -101,8 +104,11 @@ def _quality_features(
         "speed_norm": speed_norm,
         "velocity_delta_norm": velocity_delta_norm,
         "velocity_smoothness": 1.0 / (1.0 + velocity_delta_norm),
+        "association_score": float(association_score),
+        "predicted_center_error": float(predicted_center_error),
     }
     quality["modality_quality"] = 0.5 * quality["rgb_brightness"] + 0.5 * quality["thermal_contrast"]
+    quality["tracker_is_sort_like"] = 1.0 if tracker_type == "sort_like" else 0.0
     return quality
 
 
@@ -273,6 +279,9 @@ class SimpleTrackManager:
                 velocity_x=0.0,
                 velocity_y=0.0,
                 bbox_area_ratio=_bbox_area_ratio(detection.bbox, frame.image_size),
+                association_score=1.0,
+                predicted_center_error=0.0,
+                tracker_type="simple_iou",
             ),
         )
 
@@ -319,5 +328,204 @@ class SimpleTrackManager:
                 prev_velocity_x=prev_velocity_x,
                 prev_velocity_y=prev_velocity_y,
                 bbox_area_ratio=_bbox_area_ratio(detection.bbox, frame.image_size),
+                association_score=_iou(track.last_bbox, detection.bbox),
+                predicted_center_error=0.0,
+                tracker_type="simple_iou",
             ),
         )
+
+
+class SortLikeTrackManager(SimpleTrackManager):
+    """SORT-inspired tracker with constant-velocity prediction and two-stage association.
+
+    This remains dependency-free and intentionally conservative: it uses the same
+    TrackObservation schema as SimpleTrackManager, but associates detections to a
+    predicted bbox instead of the last bbox and lets lower-confidence detections
+    recover unmatched high-confidence tracks in a second pass.
+    """
+
+    def __init__(
+        self,
+        iou_threshold: float = 0.3,
+        max_missed_frames: int = 8,
+        max_history: int = 32,
+        *,
+        second_stage_iou_threshold: float = 0.15,
+        high_confidence_threshold: float = 0.5,
+        max_center_distance: float = 180.0,
+    ) -> None:
+        super().__init__(
+            iou_threshold=iou_threshold,
+            max_missed_frames=max_missed_frames,
+            max_history=max_history,
+        )
+        self.second_stage_iou_threshold = float(second_stage_iou_threshold)
+        self.high_confidence_threshold = float(high_confidence_threshold)
+        self.max_center_distance = float(max_center_distance)
+        self._current_timestamp = 0.0
+        self._association_scores: Dict[int, float] = {}
+        self._prediction_errors: Dict[int, float] = {}
+
+    def update(self, frame: FrameDetections) -> List[TrackObservation]:
+        self._current_timestamp = float(frame.frame_timestamp)
+        self._association_scores = {}
+        self._prediction_errors = {}
+        return super().update(frame)
+
+    def _associate(self, detections: List[DetectionObservation]) -> Dict[int, int]:
+        matches: Dict[int, int] = {}
+        assigned_detections = set()
+        unmatched_tracks = set(self._tracks)
+
+        high_indices = [
+            i for i, det in enumerate(detections)
+            if float(det.confidence) >= self.high_confidence_threshold
+        ]
+        low_indices = [
+            i for i, det in enumerate(detections)
+            if float(det.confidence) < self.high_confidence_threshold
+        ]
+
+        self._greedy_stage(
+            detections=detections,
+            candidate_tracks=unmatched_tracks,
+            candidate_detections=high_indices,
+            min_iou=self.iou_threshold,
+            matches=matches,
+            assigned_detections=assigned_detections,
+        )
+        unmatched_tracks = set(self._tracks) - set(matches)
+        self._greedy_stage(
+            detections=detections,
+            candidate_tracks=unmatched_tracks,
+            candidate_detections=low_indices,
+            min_iou=self.second_stage_iou_threshold,
+            matches=matches,
+            assigned_detections=assigned_detections,
+        )
+        return matches
+
+    def _greedy_stage(
+        self,
+        *,
+        detections: List[DetectionObservation],
+        candidate_tracks: set[int],
+        candidate_detections: List[int],
+        min_iou: float,
+        matches: Dict[int, int],
+        assigned_detections: set[int],
+    ) -> None:
+        scored_pairs: List[tuple[float, int, int, float]] = []
+        for track_id in sorted(candidate_tracks):
+            track = self._tracks[track_id]
+            predicted = self._predict_bbox(track)
+            for detection_index in candidate_detections:
+                if detection_index in assigned_detections:
+                    continue
+                detection = detections[detection_index]
+                if detection.class_id != track.class_id:
+                    continue
+                score = _iou(predicted, detection.bbox)
+                center_error = self._center_distance(predicted, detection.bbox)
+                if score < min_iou:
+                    continue
+                if center_error > self.max_center_distance:
+                    continue
+                scored_pairs.append((score, track_id, detection_index, center_error))
+        scored_pairs.sort(reverse=True)
+        for score, track_id, detection_index, center_error in scored_pairs:
+            if track_id in matches or detection_index in assigned_detections:
+                continue
+            matches[track_id] = detection_index
+            assigned_detections.add(detection_index)
+            self._association_scores[track_id] = float(score)
+            self._prediction_errors[track_id] = float(center_error)
+
+    def _predict_bbox(self, track: TrackState) -> List[float]:
+        if not track.history:
+            return list(track.last_bbox)
+        last = track.history[-1]
+        dt = max(0.0, float(self._current_timestamp) - float(track.last_timestamp))
+        cx = float(last.center_x) + float(last.velocity_x) * dt
+        cy = float(last.center_y) + float(last.velocity_y) * dt
+        half_w = max(1.0, float(last.width)) * 0.5
+        half_h = max(1.0, float(last.height)) * 0.5
+        return [cx - half_w, cy - half_h, cx + half_w, cy + half_h]
+
+    @staticmethod
+    def _center_distance(box_a: List[float], box_b: List[float]) -> float:
+        ax1, ay1, ax2, ay2 = [float(v) for v in box_a[:4]]
+        bx1, by1, bx2, by2 = [float(v) for v in box_b[:4]]
+        acx, acy = (ax1 + ax2) * 0.5, (ay1 + ay2) * 0.5
+        bcx, bcy = (bx1 + bx2) * 0.5, (by1 + by2) * 0.5
+        return math.hypot(acx - bcx, acy - bcy)
+
+    def _build_new_observation(
+        self,
+        track_id: int,
+        detection: DetectionObservation,
+        frame: FrameDetections,
+        frame_overlap_proxy: float,
+    ) -> TrackObservation:
+        observation = super()._build_new_observation(track_id, detection, frame, frame_overlap_proxy)
+        observation.quality["tracker_is_sort_like"] = 1.0
+        return observation
+
+    def _build_observation(
+        self,
+        track: TrackState,
+        detection: DetectionObservation,
+        frame: FrameDetections,
+        frame_overlap_proxy: float,
+        track_miss_streak_ratio: float,
+    ) -> TrackObservation:
+        observation = super()._build_observation(
+            track=track,
+            detection=detection,
+            frame=frame,
+            frame_overlap_proxy=frame_overlap_proxy,
+            track_miss_streak_ratio=track_miss_streak_ratio,
+        )
+        observation.quality["association_score"] = float(self._association_scores.get(track.track_id, 0.0))
+        observation.quality["predicted_center_error"] = float(self._prediction_errors.get(track.track_id, 0.0))
+        observation.quality["tracker_is_sort_like"] = 1.0
+        return observation
+
+
+TrackerType = Literal["simple_iou", "sort_like"]
+
+
+def normalize_tracker_type(tracker_type: str | None) -> TrackerType:
+    normalized = (tracker_type or "simple_iou").strip().lower().replace("-", "_")
+    if normalized in {"simple", "iou", "simple_iou"}:
+        return "simple_iou"
+    if normalized in {"sort", "sort_like", "sortlike"}:
+        return "sort_like"
+    raise ValueError("tracker_type must be one of: simple_iou, sort_like")
+
+
+def build_track_manager(
+    *,
+    tracker_type: str | None = "simple_iou",
+    iou_threshold: float = 0.3,
+    max_missed_frames: int = 6,
+    max_history: int = 16,
+    second_stage_iou_threshold: float = 0.15,
+    high_confidence_threshold: float = 0.5,
+    max_center_distance: float = 180.0,
+) -> SimpleTrackManager:
+    normalized = normalize_tracker_type(tracker_type)
+    if normalized == "simple_iou":
+        return SimpleTrackManager(
+            iou_threshold=iou_threshold,
+            max_missed_frames=max_missed_frames,
+            max_history=max_history,
+        )
+    return SortLikeTrackManager(
+        iou_threshold=iou_threshold,
+        max_missed_frames=max_missed_frames,
+        max_history=max_history,
+        second_stage_iou_threshold=second_stage_iou_threshold,
+        high_confidence_threshold=high_confidence_threshold,
+        max_center_distance=max_center_distance,
+    )

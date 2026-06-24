@@ -18,9 +18,12 @@ defaults:
   max_frames: 450
   history_size: 8
   future_steps: 5
-  tracker: simple_iou
+  tracker_type: simple_iou
   tracker_iou_threshold: 0.3
   max_missed_frames: 6
+  sort_second_stage_iou: 0.15
+  sort_high_confidence: 0.5
+  sort_max_center_distance: 180.0
   spatial_source: crop
   velocity_smooth: 3
   quality_feature_schema: legacy_v1

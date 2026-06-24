@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Run the serving pipeline on standardized FrameDetections JSONL."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from scripts.build_motion_prediction_dataset import group_by_session, load_frames  # noqa: E402
+from src.serving import MotionPredictionPipeline, PredictionPipelineConfig  # noqa: E402
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--frames", type=Path, required=True, help="Input FrameDetections JSONL.")
+    p.add_argument("--checkpoint", type=Path, required=True, help="Model checkpoint best.pt or last.pt.")
+    p.add_argument("--output", type=Path, required=True, help="Output prediction JSONL.")
+    p.add_argument("--device", type=str, default="auto")
+    p.add_argument("--tracker-type", choices=("simple_iou", "sort_like"), default="simple_iou")
+    p.add_argument("--tracker-iou-threshold", type=float, default=0.3)
+    p.add_argument("--max-missed-frames", type=int, default=6)
+    p.add_argument("--history-size", type=int, default=8)
+    p.add_argument("--min-confidence", type=float, default=0.0)
+    p.add_argument("--min-bbox-area-ratio", type=float, default=0.0)
+    p.add_argument("--max-detection-bbox-area-ratio", type=float, default=1.0)
+    p.add_argument("--max-prediction-bbox-area-ratio", type=float, default=1.0)
+    p.add_argument("--min-track-age", type=int, default=1)
+    p.add_argument("--max-velocity-delta-norm", type=float, default=0.0)
+    p.add_argument("--coordinate-frame", choices=("pixel", "agent_centric", "ground_plane"), default="pixel")
+    p.add_argument(
+        "--homography",
+        type=str,
+        default=None,
+        help="Comma-separated 3x3 pixel-to-ground homography, required for --coordinate-frame ground_plane.",
+    )
+    p.add_argument("--max-mean-uncertainty", type=float, default=0.0)
+    p.add_argument("--sort-second-stage-iou", type=float, default=0.15)
+    p.add_argument("--sort-high-confidence", type=float, default=0.5)
+    p.add_argument("--sort-max-center-distance", type=float, default=180.0)
+    return p.parse_args()
+
+
+def parse_homography(raw: str | None) -> list[float] | None:
+    if raw is None or not raw.strip():
+        return None
+    values = [float(v.strip()) for v in raw.split(",") if v.strip()]
+    if len(values) != 9:
+        raise ValueError("--homography must contain 9 comma-separated numbers")
+    return values
+
+
+def main() -> None:
+    args = parse_args()
+    frames = load_frames(
+        args.frames.resolve(),
+        min_confidence=args.min_confidence,
+        min_bbox_area_ratio=args.min_bbox_area_ratio,
+        max_bbox_area_ratio=args.max_detection_bbox_area_ratio,
+    )
+    frames_by_session = group_by_session(frames)
+    pipeline = MotionPredictionPipeline(
+        PredictionPipelineConfig(
+            checkpoint_path=args.checkpoint.resolve(),
+            device=args.device,
+            tracker_type=args.tracker_type,
+            tracker_iou_threshold=args.tracker_iou_threshold,
+            max_missed_frames=args.max_missed_frames,
+            history_size=args.history_size,
+            min_track_age=args.min_track_age,
+            max_bbox_area_ratio=args.max_prediction_bbox_area_ratio,
+            max_velocity_delta_norm=args.max_velocity_delta_norm,
+            coordinate_frame=args.coordinate_frame,
+            homography_pixel_to_ground=parse_homography(args.homography),
+            max_mean_uncertainty=args.max_mean_uncertainty,
+            sort_second_stage_iou=args.sort_second_stage_iou,
+            sort_high_confidence=args.sort_high_confidence,
+            sort_max_center_distance=args.sort_max_center_distance,
+        )
+    )
+    args.output.resolve().parent.mkdir(parents=True, exist_ok=True)
+    num_predictions = 0
+    status_counts: dict[str, int] = {}
+    with args.output.resolve().open("w", encoding="utf-8") as fp:
+        for session_id, session_frames in frames_by_session.items():
+            pipeline.reset()
+            for frame in session_frames:
+                predictions = pipeline.update(frame)
+                for prediction in predictions:
+                    row = prediction.to_dict()
+                    row["session_id"] = session_id
+                    row["frame_index"] = int(frame.frame_index)
+                    row["frame_timestamp"] = float(frame.frame_timestamp)
+                    fp.write(json.dumps(row, ensure_ascii=False) + "\n")
+                    num_predictions += 1
+                    status = str(row.get("prediction_status", "unknown"))
+                    status_counts[status] = status_counts.get(status, 0) + 1
+    print(
+        json.dumps(
+            {
+                "frames": str(args.frames.resolve()),
+                "checkpoint": str(args.checkpoint.resolve()),
+                "output": str(args.output.resolve()),
+                "num_sessions": len(frames_by_session),
+                "num_frames": len(frames),
+                "num_predictions": num_predictions,
+                "prediction_status_counts": status_counts,
+                "coordinate_frame": args.coordinate_frame,
+                "tracker_type": args.tracker_type,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()

@@ -62,8 +62,12 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max-frames", type=int, default=450, help="Max frames to scan from video.")
     p.add_argument("--history", type=int, default=8, help="History length for generated motion samples.")
     p.add_argument("--future", type=int, default=5, help="Future length for generated motion samples.")
+    p.add_argument("--tracker-type", choices=("simple_iou", "sort_like"), default="simple_iou", help="Tracker backend for sample generation.")
     p.add_argument("--tracker-iou-threshold", type=float, default=0.3, help="Simple tracker IoU threshold.")
     p.add_argument("--max-missed-frames", type=int, default=6, help="Simple tracker max missed frames.")
+    p.add_argument("--sort-second-stage-iou", type=float, default=0.15, help="Low-confidence second-stage IoU for sort_like tracker.")
+    p.add_argument("--sort-high-confidence", type=float, default=0.5, help="High-confidence threshold for sort_like matching.")
+    p.add_argument("--sort-max-center-distance", type=float, default=180.0, help="Max predicted-center distance for sort_like matching.")
     p.add_argument("--min-track-age", type=int, default=1, help="Drop samples whose last history point is younger than this track age.")
     p.add_argument(
         "--max-velocity-delta-norm",
@@ -199,8 +203,12 @@ def run_prepare(
     min_confidence: float,
     history: int,
     future: int,
+    tracker_type: str,
     tracker_iou_threshold: float,
     max_missed_frames: int,
+    sort_second_stage_iou: float,
+    sort_high_confidence: float,
+    sort_max_center_distance: float,
     min_bbox_area_ratio: float,
     max_bbox_area_ratio: float,
     min_track_age: int,
@@ -233,10 +241,18 @@ def run_prepare(
         str(history),
         "--future",
         str(future),
+        "--tracker-type",
+        str(tracker_type),
         "--iou-threshold",
         str(tracker_iou_threshold),
         "--max-missed-frames",
         str(max_missed_frames),
+        "--sort-second-stage-iou",
+        str(sort_second_stage_iou),
+        "--sort-high-confidence",
+        str(sort_high_confidence),
+        "--sort-max-center-distance",
+        str(sort_max_center_distance),
         "--min-bbox-area-ratio",
         str(min_bbox_area_ratio),
         "--max-bbox-area-ratio",
@@ -361,8 +377,12 @@ def main() -> None:
         min_confidence=float(args.conf),
         history=int(args.history),
         future=int(args.future),
+        tracker_type=str(args.tracker_type),
         tracker_iou_threshold=float(args.tracker_iou_threshold),
         max_missed_frames=int(args.max_missed_frames),
+        sort_second_stage_iou=float(args.sort_second_stage_iou),
+        sort_high_confidence=float(args.sort_high_confidence),
+        sort_max_center_distance=float(args.sort_max_center_distance),
         min_bbox_area_ratio=float(args.min_bbox_area_ratio),
         max_bbox_area_ratio=float(args.max_bbox_area_ratio),
         min_track_age=int(args.min_track_age),
@@ -393,8 +413,14 @@ def main() -> None:
         "motion_dt": motion_dt,
         "history": int(args.history),
         "future": int(args.future),
+        "tracker_type": str(args.tracker_type),
         "tracker_iou_threshold": float(args.tracker_iou_threshold),
         "max_missed_frames": int(args.max_missed_frames),
+        "sort_like": {
+            "second_stage_iou": float(args.sort_second_stage_iou),
+            "high_confidence": float(args.sort_high_confidence),
+            "max_center_distance": float(args.sort_max_center_distance),
+        },
         "filters": {
             "min_confidence": float(args.conf),
             "min_bbox_area_ratio": float(args.min_bbox_area_ratio),
@@ -417,11 +443,10 @@ def main() -> None:
         str(PROJECT_ROOT / "scripts" / "train_motion_predictor.py"),
         "--config",
         str(cfg_path),
-        "--device",
-        args.train_device,
     ]
     if args.init_checkpoint is not None:
-        train_cmd.insert(-1, "--reinit-schedule")
+        train_cmd.append("--reinit-schedule")
+    train_cmd.extend(["--device", args.train_device])
     print(json.dumps({"type": "subprocess", "cmd": train_cmd}, ensure_ascii=False))
     subprocess.run(train_cmd, check=True, cwd=str(PROJECT_ROOT))
 

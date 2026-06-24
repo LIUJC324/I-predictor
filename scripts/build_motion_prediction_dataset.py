@@ -12,7 +12,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.data.structures import FrameDetections, MotionPredictionSample, TrackObservation
-from src.tracking.tracker import SimpleTrackManager
+from src.tracking.tracker import build_track_manager
 
 
 def parse_args() -> argparse.Namespace:
@@ -25,7 +25,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--min-bbox-area-ratio", type=float, default=0.0, help="Drop detections smaller than this frame-area ratio.")
     parser.add_argument("--max-bbox-area-ratio", type=float, default=1.0, help="Drop detections larger than this frame-area ratio.")
     parser.add_argument("--iou-threshold", type=float, default=0.3, help="Association IoU threshold.")
+    parser.add_argument(
+        "--tracker-type",
+        choices=("simple_iou", "sort_like"),
+        default="simple_iou",
+        help="Tracking backend. simple_iou preserves the original behavior; sort_like adds prediction-aided matching.",
+    )
     parser.add_argument("--max-missed-frames", type=int, default=6, help="Track timeout in frames.")
+    parser.add_argument("--sort-second-stage-iou", type=float, default=0.15, help="Low-confidence second-stage IoU for sort_like tracker.")
+    parser.add_argument("--sort-high-confidence", type=float, default=0.5, help="High-confidence threshold for sort_like first-stage matching.")
+    parser.add_argument("--sort-max-center-distance", type=float, default=180.0, help="Max predicted-center distance for sort_like matching.")
     parser.add_argument("--min-track-age", type=int, default=1, help="Drop samples whose last history point is younger than this track age.")
     parser.add_argument(
         "--max-velocity-delta-norm",
@@ -91,6 +100,7 @@ def slice_track_samples(
     min_track_age: int = 1,
     max_bbox_area_ratio: float = 1.0,
     max_velocity_delta_norm: float = 0.0,
+    tracker_type: str = "simple_iou",
 ) -> List[MotionPredictionSample]:
     total = history_size + future_size
     samples: List[MotionPredictionSample] = []
@@ -125,6 +135,7 @@ def slice_track_samples(
                     "history_size": history_size,
                     "future_size": future_size,
                     "class_name": history[-1].class_name,
+                    "tracker_type": tracker_type,
                 },
             )
         )
@@ -137,16 +148,24 @@ def build_samples(
     future_size: int,
     iou_threshold: float,
     max_missed_frames: int,
+    tracker_type: str = "simple_iou",
+    sort_second_stage_iou: float = 0.15,
+    sort_high_confidence: float = 0.5,
+    sort_max_center_distance: float = 180.0,
     min_track_age: int = 1,
     max_bbox_area_ratio: float = 1.0,
     max_velocity_delta_norm: float = 0.0,
 ) -> List[MotionPredictionSample]:
     samples: List[MotionPredictionSample] = []
     for session_id, frames in frames_by_session.items():
-        tracker = SimpleTrackManager(
+        tracker = build_track_manager(
+            tracker_type=tracker_type,
             iou_threshold=iou_threshold,
             max_missed_frames=max_missed_frames,
             max_history=max(history_size + future_size, 16),
+            second_stage_iou_threshold=sort_second_stage_iou,
+            high_confidence_threshold=sort_high_confidence,
+            max_center_distance=sort_max_center_distance,
         )
         history_by_track: Dict[int, List[TrackObservation]] = defaultdict(list)
         for frame in frames:
@@ -163,6 +182,7 @@ def build_samples(
                     min_track_age=min_track_age,
                     max_bbox_area_ratio=max_bbox_area_ratio,
                     max_velocity_delta_norm=max_velocity_delta_norm,
+                    tracker_type=tracker_type,
                 )
             )
     return samples
@@ -190,6 +210,10 @@ def main() -> None:
         future_size=args.future,
         iou_threshold=args.iou_threshold,
         max_missed_frames=args.max_missed_frames,
+        tracker_type=args.tracker_type,
+        sort_second_stage_iou=args.sort_second_stage_iou,
+        sort_high_confidence=args.sort_high_confidence,
+        sort_max_center_distance=args.sort_max_center_distance,
         min_track_age=args.min_track_age,
         max_bbox_area_ratio=args.max_bbox_area_ratio,
         max_velocity_delta_norm=args.max_velocity_delta_norm,
@@ -205,6 +229,7 @@ def main() -> None:
                 "num_samples": len(samples),
                 "history_size": args.history,
                 "future_size": args.future,
+                "tracker_type": args.tracker_type,
             },
             ensure_ascii=False,
         )

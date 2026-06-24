@@ -1,0 +1,11 @@
+# Core numerical and model stack.
+numpy>=1.24
+torch>=2.1
+PyYAML>=6.0
+
+# Video IO, detection, and diagnostic rendering.
+opencv-python>=4.8
+ultralytics>=8.3
+
+# Optional but useful for training logs.
+tensorboard>=2.14

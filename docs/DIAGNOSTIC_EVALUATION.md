@@ -41,6 +41,7 @@ min_bbox_area_ratio: 0.00002
 max_bbox_area_ratio: 0.18
 min_track_age: 8
 max_velocity_delta_norm: 2500.0
+tracker_type: simple_iou
 ```
 
 含义：
@@ -49,6 +50,9 @@ max_velocity_delta_norm: 2500.0
 - `max_bbox_area_ratio`: 保护近景大框，默认不画预测线。
 - `min_track_age`: 轨迹稳定后才采样或画预测。
 - `max_velocity_delta_norm`: 过滤明显 ID switch 或 tracker 跳变。
+- `tracker_type`: 默认 `simple_iou`；测试鲁棒跟踪时只切换为 `sort_like`，其他参数保持不变。
+
+`sort_like` 是一个不引入额外依赖的 SORT 风格 tracker：使用常速度预测框做关联，并允许低置信检测在第二阶段恢复未匹配轨迹。它用于工程鲁棒性对比，不改变模型主干。
 
 ## 3. Artifact Audit
 
@@ -114,14 +118,14 @@ python scripts/render_diagnostic_ab_videos.py --config configs/diagnostic_set.ya
 
 1. 模型指标已经不是主要短板：target-domain checkpoint 明显优于常速度 baseline。
 2. 视频观感问题主要来自检测框过大、近景透视、ID 抖动、短轨迹和遮挡。
-3. 下一步应优先改 tracker、输入过滤和质量特征统计。
+3. 下一步应优先对比 `simple_iou` 与 `sort_like`，再改输入过滤和质量特征统计。
 4. 只有在同域稳定评估下仍输给常速度 baseline，才考虑模型结构改动。
 
 ## 7. 后续实验规则
 
 每轮实验只改一个变量：
 
-- tracker 参数或 tracker 类型
+- tracker 参数或 tracker 类型，优先只改 `tracker_type`
 - bbox/track/速度过滤阈值
 - 质量特征 schema
 - checkpoint

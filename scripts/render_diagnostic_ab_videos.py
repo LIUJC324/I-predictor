@@ -28,7 +28,7 @@ from scripts.generate_model_effect_video import (  # noqa: E402
     spatial_tensor_from_frame_crop,
 )
 from src.prediction.models import build_motion_predictor  # noqa: E402
-from src.tracking.tracker import SimpleTrackManager  # noqa: E402
+from src.tracking.tracker import build_track_manager  # noqa: E402
 
 
 COLORS = {
@@ -232,16 +232,22 @@ def render_clip(
     if not writer.isOpened():
         raise RuntimeError(f"failed to create output video: {output_path}")
 
-    tracker = SimpleTrackManager(
+    tracker_type = str(clip.get("tracker_type", clip.get("tracker", defaults.get("tracker_type", defaults.get("tracker", "simple_iou")))))
+    tracker = build_track_manager(
+        tracker_type=tracker_type,
         iou_threshold=float(clip.get("tracker_iou_threshold", defaults.get("tracker_iou_threshold", 0.3))),
         max_missed_frames=int(clip.get("max_missed_frames", defaults.get("max_missed_frames", 6))),
         max_history=max(history_size + future_steps, 32),
+        second_stage_iou_threshold=float(clip.get("sort_second_stage_iou", defaults.get("sort_second_stage_iou", 0.15))),
+        high_confidence_threshold=float(clip.get("sort_high_confidence", defaults.get("sort_high_confidence", 0.5))),
+        max_center_distance=float(clip.get("sort_max_center_distance", defaults.get("sort_max_center_distance", 180.0))),
     )
     diagnostics: Dict[str, Any] = {
         "clip": clip_id,
         "video": str(video_path),
         "output_video": str(output_path),
         "filters": {
+            "tracker_type": tracker_type,
             "min_confidence": conf,
             "min_bbox_area_ratio": min_bbox,
             "max_bbox_area_ratio": max_bbox,
