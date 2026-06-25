@@ -13,6 +13,7 @@ python scripts/health_check.py --profile core
 验证内容：
 
 - `src/` 和 `scripts/` 可编译。
+- `tests/` 中的单元测试通过。
 - smoke pipeline 可生成标准帧、motion samples，并跑通模型 forward。
 - `simple_iou` 和 `sort_like` tracker 都能在最小样本上生成结果。
 
@@ -225,7 +226,8 @@ python scripts/tune_tracker_lifecycle.py `
 
 - `simple_iou_center_120/180/240` 能让拥挤横穿 `history_too_short` 下降约 `27.97%`、`40.81%`、`49.38%`。
 - 但三者分别让总体 velocity jump 恶化约 `1631%`、`3413%`、`4725%`，不满足验收规则。
-- 因此 `center_fallback_distance` 和 `center_fallback_min_iou` 只作为实验入口，默认仍为 `0.0`。
+- `simple_iou_center_120_gated_strict` 和 `simple_iou_center_180_gated_strict` 可把 velocity jump 恶化压到 `0%`，但 ID switch proxy 仍分别恶化约 `25.43%` 和 `27.84%`。
+- 因此 `center_fallback_distance`、`center_fallback_min_iou`、`center_fallback_max_speed` 和 `center_fallback_max_scale_ratio` 只作为实验入口，默认仍为 `0.0`。
 
 Serving 回归可使用以下三类 clip：
 
@@ -240,7 +242,7 @@ python scripts/predict_from_frames.py `
   --device auto
 ```
 
-检查 `quality_diagnostics` 中是否包含 `association_score` 和 `association_center_fallback`。
+检查 `quality_diagnostics` 中是否包含 `association_score`、`association_center_fallback`、`association_center_speed` 和 `association_scale_ratio`。
 
 ## 11. Uncertainty 阈值校准
 

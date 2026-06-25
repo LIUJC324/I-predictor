@@ -57,6 +57,14 @@ def _center_distance(box_a: List[float], box_b: List[float]) -> float:
     return math.hypot(acx - bcx, acy - bcy)
 
 
+def _bbox_scale_ratio(box_a: List[float], box_b: List[float]) -> float:
+    ax1, ay1, ax2, ay2 = [float(v) for v in box_a[:4]]
+    bx1, by1, bx2, by2 = [float(v) for v in box_b[:4]]
+    aw, ah = max(1e-6, ax2 - ax1), max(1e-6, ay2 - ay1)
+    bw, bh = max(1e-6, bx2 - bx1), max(1e-6, by2 - by1)
+    return max(aw / bw, bw / aw, ah / bh, bh / ah)
+
+
 def _crowding_overlap_ratio(detections: List[DetectionObservation], idx: int) -> float:
     """Share of this bbox area covered by intersections with other detections (proxy for crowd / partial overlap)."""
     if idx < 0 or idx >= len(detections) or len(detections) <= 1:
@@ -159,27 +167,37 @@ class SimpleTrackManager:
         max_history: int = 16,
         center_fallback_distance: float = 0.0,
         center_fallback_min_iou: float = 0.0,
+        center_fallback_max_speed: float = 0.0,
+        center_fallback_max_scale_ratio: float = 0.0,
     ) -> None:
         self.iou_threshold = float(iou_threshold)
         self.max_missed_frames = int(max_missed_frames)
         self.max_history = int(max_history)
         self.center_fallback_distance = float(center_fallback_distance)
         self.center_fallback_min_iou = float(center_fallback_min_iou)
+        self.center_fallback_max_speed = float(center_fallback_max_speed)
+        self.center_fallback_max_scale_ratio = float(center_fallback_max_scale_ratio)
+        self._current_timestamp = 0.0
         self._next_track_id = 1
         self._tracks: Dict[int, TrackState] = {}
         self._association_scores: Dict[int, float] = {}
         self._association_center_fallback: Dict[int, float] = {}
+        self._association_center_speed: Dict[int, float] = {}
+        self._association_scale_ratio: Dict[int, float] = {}
 
     def reset(self) -> None:
         self._next_track_id = 1
         self._tracks.clear()
         self._association_scores = {}
         self._association_center_fallback = {}
+        self._association_center_speed = {}
+        self._association_scale_ratio = {}
 
     def active_tracks(self) -> Dict[int, TrackState]:
         return dict(self._tracks)
 
     def update(self, frame: FrameDetections) -> List[TrackObservation]:
+        self._current_timestamp = float(frame.frame_timestamp)
         detections = list(frame.detections)
         crowding = [_crowding_overlap_ratio(detections, i) for i in range(len(detections))]
         active_ids = set(self._tracks)
@@ -242,6 +260,8 @@ class SimpleTrackManager:
     def _associate(self, detections: List[DetectionObservation]) -> Dict[int, int]:
         self._association_scores = {}
         self._association_center_fallback = {}
+        self._association_center_speed = {}
+        self._association_scale_ratio = {}
         matches: Dict[int, int] = {}
         assigned_detections = set()
         scored_pairs: List[tuple[float, float, float, int, int]] = []
@@ -260,6 +280,13 @@ class SimpleTrackManager:
                 distance = _center_distance(track.last_bbox, detection.bbox)
                 if distance > self.center_fallback_distance:
                     continue
+                dt = max(float(self._current_timestamp) - float(track.last_timestamp), 1e-6)
+                center_speed = distance / dt
+                if self.center_fallback_max_speed > 0 and center_speed > self.center_fallback_max_speed:
+                    continue
+                scale_ratio = _bbox_scale_ratio(track.last_bbox, detection.bbox)
+                if self.center_fallback_max_scale_ratio > 0 and scale_ratio > self.center_fallback_max_scale_ratio:
+                    continue
                 fallback_score = 1.0 - distance / max(self.center_fallback_distance, 1e-6)
                 scored_pairs.append((1.0 + fallback_score, fallback_score, 1.0, track_id, detection_index))
         scored_pairs.sort(reverse=True)
@@ -270,6 +297,13 @@ class SimpleTrackManager:
             assigned_detections.add(detection_index)
             self._association_scores[track_id] = float(association_score)
             self._association_center_fallback[track_id] = float(used_center_fallback)
+            track = self._tracks[track_id]
+            detection = detections[detection_index]
+            self._association_center_speed[track_id] = (
+                _center_distance(track.last_bbox, detection.bbox)
+                / max(float(self._current_timestamp) - float(track.last_timestamp), 1e-6)
+            )
+            self._association_scale_ratio[track_id] = _bbox_scale_ratio(track.last_bbox, detection.bbox)
         return matches
 
     def _allocate_track_id(self) -> int:
@@ -365,6 +399,12 @@ class SimpleTrackManager:
         )
         observation.quality["association_center_fallback"] = float(
             self._association_center_fallback.get(track.track_id, 0.0)
+        )
+        observation.quality["association_center_speed"] = float(
+            self._association_center_speed.get(track.track_id, 0.0)
+        )
+        observation.quality["association_scale_ratio"] = float(
+            self._association_scale_ratio.get(track.track_id, 1.0)
         )
         return observation
 
@@ -545,6 +585,8 @@ def build_track_manager(
     max_center_distance: float = 180.0,
     center_fallback_distance: float = 0.0,
     center_fallback_min_iou: float = 0.0,
+    center_fallback_max_speed: float = 0.0,
+    center_fallback_max_scale_ratio: float = 0.0,
 ) -> SimpleTrackManager:
     normalized = normalize_tracker_type(tracker_type)
     if normalized == "simple_iou":
@@ -554,6 +596,8 @@ def build_track_manager(
             max_history=max_history,
             center_fallback_distance=center_fallback_distance,
             center_fallback_min_iou=center_fallback_min_iou,
+            center_fallback_max_speed=center_fallback_max_speed,
+            center_fallback_max_scale_ratio=center_fallback_max_scale_ratio,
         )
     return SortLikeTrackManager(
         iou_threshold=iou_threshold,

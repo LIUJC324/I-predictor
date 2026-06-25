@@ -65,6 +65,8 @@ def compare_one_tracker(
     max_velocity_delta = float(_clip_value(clip, defaults, "max_velocity_delta_norm", 0.0))
     center_fallback_distance = float(_clip_value(clip, defaults, "center_fallback_distance", 0.0))
     center_fallback_min_iou = float(_clip_value(clip, defaults, "center_fallback_min_iou", 0.0))
+    center_fallback_max_speed = float(_clip_value(clip, defaults, "center_fallback_max_speed", 0.0))
+    center_fallback_max_scale_ratio = float(_clip_value(clip, defaults, "center_fallback_max_scale_ratio", 0.0))
 
     frames = load_frames(
         frames_path,
@@ -85,6 +87,8 @@ def compare_one_tracker(
         sort_max_center_distance=float(_clip_value(clip, defaults, "sort_max_center_distance", 180.0)),
         center_fallback_distance=center_fallback_distance,
         center_fallback_min_iou=center_fallback_min_iou,
+        center_fallback_max_speed=center_fallback_max_speed,
+        center_fallback_max_scale_ratio=center_fallback_max_scale_ratio,
         min_track_age=min_track_age,
         max_bbox_area_ratio=max_bbox,
         max_velocity_delta_norm=max_velocity_delta,
@@ -105,6 +109,8 @@ def compare_one_tracker(
         sort_max_center_distance=float(_clip_value(clip, defaults, "sort_max_center_distance", 180.0)),
         center_fallback_distance=center_fallback_distance,
         center_fallback_min_iou=center_fallback_min_iou,
+        center_fallback_max_speed=center_fallback_max_speed,
+        center_fallback_max_scale_ratio=center_fallback_max_scale_ratio,
     )
     return {
         "tracker_type": tracker_type,
@@ -122,6 +128,8 @@ def compare_one_tracker(
             "max_velocity_delta_norm": max_velocity_delta,
             "center_fallback_distance": center_fallback_distance,
             "center_fallback_min_iou": center_fallback_min_iou,
+            "center_fallback_max_speed": center_fallback_max_speed,
+            "center_fallback_max_scale_ratio": center_fallback_max_scale_ratio,
         },
         "track_diagnostics": diagnostics,
     }

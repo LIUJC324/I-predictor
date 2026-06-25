@@ -42,9 +42,13 @@ def run_subprocess(name: str, cmd: List[str]) -> Dict[str, Any]:
 
 def compile_python() -> Dict[str, Any]:
     ok = True
-    for rel in ("src", "scripts"):
+    for rel in ("src", "scripts", "tests"):
         ok = compileall.compile_dir(str(PROJECT_ROOT / rel), quiet=1, force=False) and ok
     return {"name": "py_compile", "status": "ok" if ok else "failed"}
+
+
+def unit_test_check() -> Dict[str, Any]:
+    return run_subprocess("unit_tests", [sys.executable, "-m", "unittest", "discover", "tests"])
 
 
 def required_paths_for_full() -> List[Path]:
@@ -65,6 +69,7 @@ def main() -> None:
     args = parse_args()
     checks: List[Dict[str, Any]] = []
     checks.append(compile_python())
+    checks.append(unit_test_check())
     checks.append(run_subprocess("smoke_test_pipeline", [sys.executable, str(PROJECT_ROOT / "scripts" / "smoke_test_pipeline.py")]))
 
     if args.profile == "full":

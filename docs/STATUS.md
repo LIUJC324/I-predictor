@@ -49,8 +49,10 @@
 - Public-video v2 uncertainty: 推荐 `max_mean_uncertainty=43.215626`，保留率 `75.14%`，保留样本 FDE `15.1080`，拒绝样本 FDE `20.9225`。
 - Public-video v2 test: 当前 target-domain v1 checkpoint 在 v2 test 上 FDE `13.5914`，常速度 baseline FDE `45.9557`。
 - Tracker lifecycle tuning: 没有候选参数满足固定规则；`simple_iou_looser_iou` 仅让拥挤横穿 `history_too_short` 下降约 `6.18%`，但 velocity jump 增加 `225%`、ID switch proxy 增加约 `20.96%`。
-- Center fallback tuning: 已为 `simple_iou` 增加默认关闭的 `center_fallback_distance` / `center_fallback_min_iou` 实验入口。`simple_iou_center_120/180/240` 可让拥挤横穿 `history_too_short` 分别下降约 `27.97%`、`40.81%`、`49.38%`，但 velocity jump 分别恶化约 `1631%`、`3413%`、`4725%`，因此不采纳为默认配置。
-- Serving 回归: 已在 `mixkit_4401_crosswalk_crowd`、`mixkit_4442_times_square_sunny`、`mixkit_2026_dark_tunnel` 上确认 `prediction_status_counts`、`ok_ratio/no_predict_ratio`、`coordinate_frame` 和 `quality_diagnostics.association_*` 字段稳定输出。
+- Center fallback tuning: 已为 `simple_iou` 增加默认关闭的 `center_fallback_distance` / `center_fallback_min_iou` / `center_fallback_max_speed` / `center_fallback_max_scale_ratio` 实验入口。`simple_iou_center_120/180/240` 可让拥挤横穿 `history_too_short` 分别下降约 `27.97%`、`40.81%`、`49.38%`，但 velocity jump 分别恶化约 `1631%`、`3413%`、`4725%`，因此不采纳为默认配置。
+- Gated center fallback tuning: `simple_iou_center_120_gated_strict` 可让拥挤横穿 `history_too_short` 下降约 `7.72%`，且 velocity jump 不恶化；`simple_iou_center_180_gated_strict` 下降约 `9.49%`，velocity jump 也不恶化。但两者 ID switch proxy 分别恶化约 `25.43%`、`27.84%`，仍不满足固定验收规则。
+- Serving 回归: 已在 `mixkit_4401_crosswalk_crowd`、`mixkit_4442_times_square_sunny`、`mixkit_2026_dark_tunnel` 上确认 `prediction_status_counts`、`ok_ratio/no_predict_ratio`、`coordinate_frame` 和 `quality_diagnostics.association_*` 字段稳定输出；带 gated fallback 的 crosswalk 回归也已跑通。
+- Unit tests: 新增 `tests/`，覆盖 tracker fallback 速度/尺度门控和 `health_check` 测试发现；`health_check --profile core` 现在包含编译、unit tests 和 smoke 三项检查。
 
 ## 当前可展示内容
 
@@ -75,8 +77,8 @@
 
 ## 下一步优先级
 
-1. 保留 `simple_iou` 默认值，不采用当前 lifecycle 或 center fallback 候选参数。
-2. 针对拥挤横穿场景的下一轮 tracker 改进应优先加入更严格的速度门控、类别/尺度一致性约束或轨迹平滑，而不是单独放宽中心距离。
+1. 保留 `simple_iou` 默认值，不采用当前 lifecycle、center fallback 或 gated center fallback 候选参数。
+2. 针对拥挤横穿场景的下一轮 tracker 改进应优先加入身份一致性约束、遮挡状态建模或外部 ByteTrack/SORT 类 tracker，而不是继续单独放宽中心距离。
 3. 用 `configs/target_domain_finetune_public_v2_session_split.yaml` 做短轮目标域微调，和历史随机划分指标分开记录。
 4. 将 `max_mean_uncertainty≈43.22` 作为 public-v2 no-predict 初始候选阈值，在拥挤、白天和低光视频上继续验证误拒绝比例。
 5. 在数据和 tracker 稳定后，再考虑轻量邻居上下文或多假设输出头。

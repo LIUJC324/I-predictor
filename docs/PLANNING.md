@@ -54,12 +54,12 @@ python scripts/health_check.py --profile core
 - `scripts/run_tracker_ab.py` 可在既有诊断 `frames.jsonl` 上自动生成 tracker A/B 报告。
 - 当前 A/B 显示 `sort_like` 在白天和夜间有改善，但拥挤路口 ID switch proxy 变差。
 - `scripts/tune_tracker_lifecycle.py` 已验证固定 lifecycle 候选，当前没有候选满足 public-v2 选择规则。
-- `simple_iou` 已提供默认关闭的中心距离 fallback 实验入口，参数为 `center_fallback_distance` 和 `center_fallback_min_iou`。当前 public-v2 调参显示它会显著放大速度跳变，因此不进入默认配置。
+- `simple_iou` 已提供默认关闭的中心距离 fallback 实验入口，参数为 `center_fallback_distance`、`center_fallback_min_iou`、`center_fallback_max_speed` 和 `center_fallback_max_scale_ratio`。当前 public-v2 调参显示，未门控版本会显著放大速度跳变；加入速度和尺度门控后仍会放大 ID switch proxy，因此不进入默认配置。
 
 下一步：
 
 1. 保留 `simple_iou` 默认值，不采用当前 lifecycle 候选参数。
-2. 针对拥挤横穿场景设计带速度门控、尺度一致性和类别一致性的轨迹延续策略，避免单纯中心距离放宽导致跳变。
+2. 针对拥挤横穿场景设计带身份一致性和遮挡状态的轨迹延续策略，避免单纯中心距离放宽导致 ID switch。
 3. 将 `sort_like` 与 center fallback 作为伪标签生成候选，但必须先通过拥挤场景复核。
 4. 若轻量策略仍不能降低短轨迹且保持速度稳定，再考虑引入外部 ByteTrack/SORT 实现。
 

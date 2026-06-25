@@ -37,6 +37,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--sort-max-center-distance", type=float, default=180.0, help="Max predicted-center distance for sort_like matching.")
     parser.add_argument("--center-fallback-distance", type=float, default=0.0, help="Optional simple_iou center-distance fallback; <=0 disables.")
     parser.add_argument("--center-fallback-min-iou", type=float, default=0.0, help="Minimum IoU required before simple_iou center fallback may match.")
+    parser.add_argument("--center-fallback-max-speed", type=float, default=0.0, help="Max fallback center speed in px/s; <=0 disables.")
+    parser.add_argument("--center-fallback-max-scale-ratio", type=float, default=0.0, help="Max fallback bbox width/height ratio change; <=0 disables.")
     parser.add_argument("--min-track-age", type=int, default=1, help="Drop samples whose last history point is younger than this track age.")
     parser.add_argument(
         "--max-velocity-delta-norm",
@@ -156,6 +158,8 @@ def build_samples(
     sort_max_center_distance: float = 180.0,
     center_fallback_distance: float = 0.0,
     center_fallback_min_iou: float = 0.0,
+    center_fallback_max_speed: float = 0.0,
+    center_fallback_max_scale_ratio: float = 0.0,
     min_track_age: int = 1,
     max_bbox_area_ratio: float = 1.0,
     max_velocity_delta_norm: float = 0.0,
@@ -172,6 +176,8 @@ def build_samples(
             max_center_distance=sort_max_center_distance,
             center_fallback_distance=center_fallback_distance,
             center_fallback_min_iou=center_fallback_min_iou,
+            center_fallback_max_speed=center_fallback_max_speed,
+            center_fallback_max_scale_ratio=center_fallback_max_scale_ratio,
         )
         history_by_track: Dict[int, List[TrackObservation]] = defaultdict(list)
         for frame in frames:
@@ -222,6 +228,8 @@ def main() -> None:
         sort_max_center_distance=args.sort_max_center_distance,
         center_fallback_distance=args.center_fallback_distance,
         center_fallback_min_iou=args.center_fallback_min_iou,
+        center_fallback_max_speed=args.center_fallback_max_speed,
+        center_fallback_max_scale_ratio=args.center_fallback_max_scale_ratio,
         min_track_age=args.min_track_age,
         max_bbox_area_ratio=args.max_bbox_area_ratio,
         max_velocity_delta_norm=args.max_velocity_delta_norm,
@@ -240,6 +248,8 @@ def main() -> None:
                 "tracker_type": args.tracker_type,
                 "center_fallback_distance": args.center_fallback_distance,
                 "center_fallback_min_iou": args.center_fallback_min_iou,
+                "center_fallback_max_speed": args.center_fallback_max_speed,
+                "center_fallback_max_scale_ratio": args.center_fallback_max_scale_ratio,
             },
             ensure_ascii=False,
         )

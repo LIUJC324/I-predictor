@@ -243,6 +243,8 @@ def render_clip(
         max_center_distance=float(clip.get("sort_max_center_distance", defaults.get("sort_max_center_distance", 180.0))),
         center_fallback_distance=float(clip.get("center_fallback_distance", defaults.get("center_fallback_distance", 0.0))),
         center_fallback_min_iou=float(clip.get("center_fallback_min_iou", defaults.get("center_fallback_min_iou", 0.0))),
+        center_fallback_max_speed=float(clip.get("center_fallback_max_speed", defaults.get("center_fallback_max_speed", 0.0))),
+        center_fallback_max_scale_ratio=float(clip.get("center_fallback_max_scale_ratio", defaults.get("center_fallback_max_scale_ratio", 0.0))),
     )
     diagnostics: Dict[str, Any] = {
         "clip": clip_id,

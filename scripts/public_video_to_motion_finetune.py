@@ -70,6 +70,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--sort-max-center-distance", type=float, default=180.0, help="Max predicted-center distance for sort_like matching.")
     p.add_argument("--center-fallback-distance", type=float, default=0.0, help="Optional simple_iou center-distance fallback; <=0 disables.")
     p.add_argument("--center-fallback-min-iou", type=float, default=0.0, help="Minimum IoU required before simple_iou center fallback may match.")
+    p.add_argument("--center-fallback-max-speed", type=float, default=0.0, help="Max fallback center speed in px/s; <=0 disables.")
+    p.add_argument("--center-fallback-max-scale-ratio", type=float, default=0.0, help="Max fallback bbox width/height ratio change; <=0 disables.")
     p.add_argument("--min-track-age", type=int, default=1, help="Drop samples whose last history point is younger than this track age.")
     p.add_argument(
         "--max-velocity-delta-norm",
@@ -213,6 +215,8 @@ def run_prepare(
     sort_max_center_distance: float,
     center_fallback_distance: float,
     center_fallback_min_iou: float,
+    center_fallback_max_speed: float,
+    center_fallback_max_scale_ratio: float,
     min_bbox_area_ratio: float,
     max_bbox_area_ratio: float,
     min_track_age: int,
@@ -261,6 +265,10 @@ def run_prepare(
         str(center_fallback_distance),
         "--center-fallback-min-iou",
         str(center_fallback_min_iou),
+        "--center-fallback-max-speed",
+        str(center_fallback_max_speed),
+        "--center-fallback-max-scale-ratio",
+        str(center_fallback_max_scale_ratio),
         "--min-bbox-area-ratio",
         str(min_bbox_area_ratio),
         "--max-bbox-area-ratio",
@@ -393,6 +401,8 @@ def main() -> None:
         sort_max_center_distance=float(args.sort_max_center_distance),
         center_fallback_distance=float(args.center_fallback_distance),
         center_fallback_min_iou=float(args.center_fallback_min_iou),
+        center_fallback_max_speed=float(args.center_fallback_max_speed),
+        center_fallback_max_scale_ratio=float(args.center_fallback_max_scale_ratio),
         min_bbox_area_ratio=float(args.min_bbox_area_ratio),
         max_bbox_area_ratio=float(args.max_bbox_area_ratio),
         min_track_age=int(args.min_track_age),
@@ -434,6 +444,8 @@ def main() -> None:
         "center_fallback": {
             "distance": float(args.center_fallback_distance),
             "min_iou": float(args.center_fallback_min_iou),
+            "max_speed": float(args.center_fallback_max_speed),
+            "max_scale_ratio": float(args.center_fallback_max_scale_ratio),
         },
         "filters": {
             "min_confidence": float(args.conf),
