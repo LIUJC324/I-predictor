@@ -32,6 +32,8 @@ class PredictionPipelineConfig:
     sort_second_stage_iou: float = 0.15
     sort_high_confidence: float = 0.5
     sort_max_center_distance: float = 180.0
+    center_fallback_distance: float = 0.0
+    center_fallback_min_iou: float = 0.0
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
@@ -69,6 +71,8 @@ class MotionPredictionPipeline:
             second_stage_iou_threshold=config.sort_second_stage_iou,
             high_confidence_threshold=config.sort_high_confidence,
             max_center_distance=config.sort_max_center_distance,
+            center_fallback_distance=config.center_fallback_distance,
+            center_fallback_min_iou=config.center_fallback_min_iou,
         )
         self.projector = (
             HomographyProjector.from_flat(config.homography_pixel_to_ground)
@@ -191,6 +195,8 @@ class MotionPredictionPipeline:
             "bbox_area_ratio": float(quality.get("bbox_area_ratio", 0.0)),
             "velocity_jump": float(quality.get("velocity_delta_norm", 0.0)),
             "crowding_overlap": float(quality.get("crowding_overlap", 0.0)),
+            "association_score": float(quality.get("association_score", 0.0)),
+            "association_center_fallback": float(quality.get("association_center_fallback", 0.0)),
         }
 
     def _encode_history_states(self, history: List[TrackObservation]) -> tuple[Any, Optional[tuple[float, float, float]]]:

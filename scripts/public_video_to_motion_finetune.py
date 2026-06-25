@@ -68,6 +68,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--sort-second-stage-iou", type=float, default=0.15, help="Low-confidence second-stage IoU for sort_like tracker.")
     p.add_argument("--sort-high-confidence", type=float, default=0.5, help="High-confidence threshold for sort_like matching.")
     p.add_argument("--sort-max-center-distance", type=float, default=180.0, help="Max predicted-center distance for sort_like matching.")
+    p.add_argument("--center-fallback-distance", type=float, default=0.0, help="Optional simple_iou center-distance fallback; <=0 disables.")
+    p.add_argument("--center-fallback-min-iou", type=float, default=0.0, help="Minimum IoU required before simple_iou center fallback may match.")
     p.add_argument("--min-track-age", type=int, default=1, help="Drop samples whose last history point is younger than this track age.")
     p.add_argument(
         "--max-velocity-delta-norm",
@@ -209,6 +211,8 @@ def run_prepare(
     sort_second_stage_iou: float,
     sort_high_confidence: float,
     sort_max_center_distance: float,
+    center_fallback_distance: float,
+    center_fallback_min_iou: float,
     min_bbox_area_ratio: float,
     max_bbox_area_ratio: float,
     min_track_age: int,
@@ -253,6 +257,10 @@ def run_prepare(
         str(sort_high_confidence),
         "--sort-max-center-distance",
         str(sort_max_center_distance),
+        "--center-fallback-distance",
+        str(center_fallback_distance),
+        "--center-fallback-min-iou",
+        str(center_fallback_min_iou),
         "--min-bbox-area-ratio",
         str(min_bbox_area_ratio),
         "--max-bbox-area-ratio",
@@ -383,6 +391,8 @@ def main() -> None:
         sort_second_stage_iou=float(args.sort_second_stage_iou),
         sort_high_confidence=float(args.sort_high_confidence),
         sort_max_center_distance=float(args.sort_max_center_distance),
+        center_fallback_distance=float(args.center_fallback_distance),
+        center_fallback_min_iou=float(args.center_fallback_min_iou),
         min_bbox_area_ratio=float(args.min_bbox_area_ratio),
         max_bbox_area_ratio=float(args.max_bbox_area_ratio),
         min_track_age=int(args.min_track_age),
@@ -420,6 +430,10 @@ def main() -> None:
             "second_stage_iou": float(args.sort_second_stage_iou),
             "high_confidence": float(args.sort_high_confidence),
             "max_center_distance": float(args.sort_max_center_distance),
+        },
+        "center_fallback": {
+            "distance": float(args.center_fallback_distance),
+            "min_iou": float(args.center_fallback_min_iou),
         },
         "filters": {
             "min_confidence": float(args.conf),

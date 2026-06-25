@@ -45,6 +45,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--sort-second-stage-iou", type=float, default=0.15)
     p.add_argument("--sort-high-confidence", type=float, default=0.5)
     p.add_argument("--sort-max-center-distance", type=float, default=180.0)
+    p.add_argument("--center-fallback-distance", type=float, default=0.0, help="Optional simple_iou center-distance fallback; <=0 disables.")
+    p.add_argument("--center-fallback-min-iou", type=float, default=0.0, help="Minimum IoU required before simple_iou center fallback may match.")
     p.add_argument("--min-track-age", type=int, default=1, help="Drop samples whose last history point is younger than this track age.")
     p.add_argument(
         "--max-velocity-delta-norm",
@@ -79,6 +81,8 @@ def main() -> None:
         sort_second_stage_iou=args.sort_second_stage_iou,
         sort_high_confidence=args.sort_high_confidence,
         sort_max_center_distance=args.sort_max_center_distance,
+        center_fallback_distance=args.center_fallback_distance,
+        center_fallback_min_iou=args.center_fallback_min_iou,
         min_track_age=args.min_track_age,
         max_bbox_area_ratio=args.max_bbox_area_ratio,
         max_velocity_delta_norm=args.max_velocity_delta_norm,
@@ -98,6 +102,8 @@ def main() -> None:
         sort_second_stage_iou=args.sort_second_stage_iou,
         sort_high_confidence=args.sort_high_confidence,
         sort_max_center_distance=args.sort_max_center_distance,
+        center_fallback_distance=args.center_fallback_distance,
+        center_fallback_min_iou=args.center_fallback_min_iou,
     )
     print(
         json.dumps(
@@ -118,6 +124,8 @@ def main() -> None:
                 "max_bbox_area_ratio": args.max_bbox_area_ratio,
                 "min_track_age": args.min_track_age,
                 "max_velocity_delta_norm": args.max_velocity_delta_norm,
+                "center_fallback_distance": args.center_fallback_distance,
+                "center_fallback_min_iou": args.center_fallback_min_iou,
                 "track_diagnostics": track_diagnostics,
             },
             ensure_ascii=False,

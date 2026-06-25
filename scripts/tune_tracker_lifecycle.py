@@ -55,6 +55,33 @@ CANDIDATES: List[Dict[str, Any]] = [
         "min_track_age": 8,
     },
     {
+        "label": "simple_iou_center_120",
+        "tracker_type": "simple_iou",
+        "tracker_iou_threshold": 0.3,
+        "max_missed_frames": 6,
+        "min_track_age": 8,
+        "center_fallback_distance": 120.0,
+        "center_fallback_min_iou": 0.0,
+    },
+    {
+        "label": "simple_iou_center_180",
+        "tracker_type": "simple_iou",
+        "tracker_iou_threshold": 0.3,
+        "max_missed_frames": 6,
+        "min_track_age": 8,
+        "center_fallback_distance": 180.0,
+        "center_fallback_min_iou": 0.0,
+    },
+    {
+        "label": "simple_iou_center_240",
+        "tracker_type": "simple_iou",
+        "tracker_iou_threshold": 0.3,
+        "max_missed_frames": 6,
+        "min_track_age": 8,
+        "center_fallback_distance": 240.0,
+        "center_fallback_min_iou": 0.0,
+    },
+    {
         "label": "sort_like_default",
         "tracker_type": "sort_like",
         "tracker_iou_threshold": 0.3,
@@ -122,6 +149,8 @@ def _candidate_params(candidate: Dict[str, Any]) -> Dict[str, Any]:
         "sort_second_stage_iou": float(candidate.get("sort_second_stage_iou", 0.15)),
         "sort_high_confidence": float(candidate.get("sort_high_confidence", 0.5)),
         "sort_max_center_distance": float(candidate.get("sort_max_center_distance", 180.0)),
+        "center_fallback_distance": float(candidate.get("center_fallback_distance", 0.0)),
+        "center_fallback_min_iou": float(candidate.get("center_fallback_min_iou", 0.0)),
     }
 
 
@@ -163,6 +192,8 @@ def _run_prediction_status(
             sort_second_stage_iou=params["sort_second_stage_iou"],
             sort_high_confidence=params["sort_high_confidence"],
             sort_max_center_distance=params["sort_max_center_distance"],
+            center_fallback_distance=params["center_fallback_distance"],
+            center_fallback_min_iou=params["center_fallback_min_iou"],
         )
     )
     status_counts: Dict[str, int] = {}
@@ -219,6 +250,8 @@ def evaluate_clip(
         sort_second_stage_iou=params["sort_second_stage_iou"],
         sort_high_confidence=params["sort_high_confidence"],
         sort_max_center_distance=params["sort_max_center_distance"],
+        center_fallback_distance=params["center_fallback_distance"],
+        center_fallback_min_iou=params["center_fallback_min_iou"],
         min_track_age=params["min_track_age"],
         max_bbox_area_ratio=max_bbox,
         max_velocity_delta_norm=max_velocity_delta,
@@ -237,6 +270,8 @@ def evaluate_clip(
         sort_second_stage_iou=params["sort_second_stage_iou"],
         sort_high_confidence=params["sort_high_confidence"],
         sort_max_center_distance=params["sort_max_center_distance"],
+        center_fallback_distance=params["center_fallback_distance"],
+        center_fallback_min_iou=params["center_fallback_min_iou"],
     )
     prediction = _run_prediction_status(
         frames_by_session=frames_by_session,

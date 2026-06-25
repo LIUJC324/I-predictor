@@ -196,3 +196,10 @@ python scripts/split_motion_samples.py `
 - 像素轨迹依赖相机视角；没有标定时不能解释为米制驾驶轨迹。
 - 当前模型只有轻量目标级上下文，更强多目标交互仍是后续工作。
 - 上游检测器质量仍然显著影响最终预测鲁棒性。
+
+## 近期工程结论
+
+- `simple_iou` 新增默认关闭的中心距离 fallback 参数：`center_fallback_distance` 和 `center_fallback_min_iou`，用于拥挤场景实验，不改变历史默认行为。
+- 2026-06-25 的 public-v2 lifecycle 调参显示，center fallback 能降低拥挤横穿场景的 `history_too_short`，但会显著放大 `velocity_jump_count`，因此暂不写入 `configs/public_video_v2.yaml` 默认配置。
+- 当前默认 tracker 仍保持 `simple_iou`；`sort_like` 与 center fallback 只作为 A/B 或下一轮伪标签生成候选。
+- serving 输出的 `quality_diagnostics` 已包含 `association_score` 和 `association_center_fallback`，可用于判断轨迹是否由 fallback 续接。

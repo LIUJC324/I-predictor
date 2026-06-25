@@ -49,6 +49,14 @@ def _bbox_area_ratio(box: List[float], image_size: List[int]) -> float:
     return float(_bbox_area(box) / max(width * height, 1.0))
 
 
+def _center_distance(box_a: List[float], box_b: List[float]) -> float:
+    ax1, ay1, ax2, ay2 = [float(v) for v in box_a[:4]]
+    bx1, by1, bx2, by2 = [float(v) for v in box_b[:4]]
+    acx, acy = (ax1 + ax2) * 0.5, (ay1 + ay2) * 0.5
+    bcx, bcy = (bx1 + bx2) * 0.5, (by1 + by2) * 0.5
+    return math.hypot(acx - bcx, acy - bcy)
+
+
 def _crowding_overlap_ratio(detections: List[DetectionObservation], idx: int) -> float:
     """Share of this bbox area covered by intersections with other detections (proxy for crowd / partial overlap)."""
     if idx < 0 or idx >= len(detections) or len(detections) <= 1:
@@ -149,16 +157,24 @@ class SimpleTrackManager:
         iou_threshold: float = 0.3,
         max_missed_frames: int = 6,
         max_history: int = 16,
+        center_fallback_distance: float = 0.0,
+        center_fallback_min_iou: float = 0.0,
     ) -> None:
         self.iou_threshold = float(iou_threshold)
         self.max_missed_frames = int(max_missed_frames)
         self.max_history = int(max_history)
+        self.center_fallback_distance = float(center_fallback_distance)
+        self.center_fallback_min_iou = float(center_fallback_min_iou)
         self._next_track_id = 1
         self._tracks: Dict[int, TrackState] = {}
+        self._association_scores: Dict[int, float] = {}
+        self._association_center_fallback: Dict[int, float] = {}
 
     def reset(self) -> None:
         self._next_track_id = 1
         self._tracks.clear()
+        self._association_scores = {}
+        self._association_center_fallback = {}
 
     def active_tracks(self) -> Dict[int, TrackState]:
         return dict(self._tracks)
@@ -224,22 +240,36 @@ class SimpleTrackManager:
             yield history[-min_length:]
 
     def _associate(self, detections: List[DetectionObservation]) -> Dict[int, int]:
+        self._association_scores = {}
+        self._association_center_fallback = {}
         matches: Dict[int, int] = {}
         assigned_detections = set()
-        scored_pairs: List[tuple[float, int, int]] = []
+        scored_pairs: List[tuple[float, float, float, int, int]] = []
         for track_id, track in self._tracks.items():
             for detection_index, detection in enumerate(detections):
                 if detection.class_id != track.class_id:
                     continue
-                score = _iou(track.last_bbox, detection.bbox)
-                if score >= self.iou_threshold:
-                    scored_pairs.append((score, track_id, detection_index))
+                iou_score = _iou(track.last_bbox, detection.bbox)
+                if iou_score >= self.iou_threshold:
+                    scored_pairs.append((2.0 + iou_score, iou_score, 0.0, track_id, detection_index))
+                    continue
+                if self.center_fallback_distance <= 0:
+                    continue
+                if iou_score < self.center_fallback_min_iou:
+                    continue
+                distance = _center_distance(track.last_bbox, detection.bbox)
+                if distance > self.center_fallback_distance:
+                    continue
+                fallback_score = 1.0 - distance / max(self.center_fallback_distance, 1e-6)
+                scored_pairs.append((1.0 + fallback_score, fallback_score, 1.0, track_id, detection_index))
         scored_pairs.sort(reverse=True)
-        for _, track_id, detection_index in scored_pairs:
+        for _, association_score, used_center_fallback, track_id, detection_index in scored_pairs:
             if track_id in matches or detection_index in assigned_detections:
                 continue
             matches[track_id] = detection_index
             assigned_detections.add(detection_index)
+            self._association_scores[track_id] = float(association_score)
+            self._association_center_fallback[track_id] = float(used_center_fallback)
         return matches
 
     def _allocate_track_id(self) -> int:
@@ -301,7 +331,7 @@ class SimpleTrackManager:
         velocity_y = 0.0 if prev is None else (center_y - prev.center_y) / dt
         prev_velocity_x = 0.0 if prev is None else float(prev.velocity_x)
         prev_velocity_y = 0.0 if prev is None else float(prev.velocity_y)
-        return TrackObservation(
+        observation = TrackObservation(
             track_id=track.track_id,
             frame_index=frame.frame_index,
             frame_timestamp=frame.frame_timestamp,
@@ -328,11 +358,15 @@ class SimpleTrackManager:
                 prev_velocity_x=prev_velocity_x,
                 prev_velocity_y=prev_velocity_y,
                 bbox_area_ratio=_bbox_area_ratio(detection.bbox, frame.image_size),
-                association_score=_iou(track.last_bbox, detection.bbox),
+                association_score=float(self._association_scores.get(track.track_id, _iou(track.last_bbox, detection.bbox))),
                 predicted_center_error=0.0,
                 tracker_type="simple_iou",
             ),
         )
+        observation.quality["association_center_fallback"] = float(
+            self._association_center_fallback.get(track.track_id, 0.0)
+        )
+        return observation
 
 
 class SortLikeTrackManager(SimpleTrackManager):
@@ -454,11 +488,7 @@ class SortLikeTrackManager(SimpleTrackManager):
 
     @staticmethod
     def _center_distance(box_a: List[float], box_b: List[float]) -> float:
-        ax1, ay1, ax2, ay2 = [float(v) for v in box_a[:4]]
-        bx1, by1, bx2, by2 = [float(v) for v in box_b[:4]]
-        acx, acy = (ax1 + ax2) * 0.5, (ay1 + ay2) * 0.5
-        bcx, bcy = (bx1 + bx2) * 0.5, (by1 + by2) * 0.5
-        return math.hypot(acx - bcx, acy - bcy)
+        return _center_distance(box_a, box_b)
 
     def _build_new_observation(
         self,
@@ -513,6 +543,8 @@ def build_track_manager(
     second_stage_iou_threshold: float = 0.15,
     high_confidence_threshold: float = 0.5,
     max_center_distance: float = 180.0,
+    center_fallback_distance: float = 0.0,
+    center_fallback_min_iou: float = 0.0,
 ) -> SimpleTrackManager:
     normalized = normalize_tracker_type(tracker_type)
     if normalized == "simple_iou":
@@ -520,6 +552,8 @@ def build_track_manager(
             iou_threshold=iou_threshold,
             max_missed_frames=max_missed_frames,
             max_history=max_history,
+            center_fallback_distance=center_fallback_distance,
+            center_fallback_min_iou=center_fallback_min_iou,
         )
     return SortLikeTrackManager(
         iou_threshold=iou_threshold,

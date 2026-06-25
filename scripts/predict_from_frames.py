@@ -43,6 +43,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--sort-second-stage-iou", type=float, default=0.15)
     p.add_argument("--sort-high-confidence", type=float, default=0.5)
     p.add_argument("--sort-max-center-distance", type=float, default=180.0)
+    p.add_argument("--center-fallback-distance", type=float, default=0.0, help="Optional simple_iou center-distance fallback; <=0 disables.")
+    p.add_argument("--center-fallback-min-iou", type=float, default=0.0, help="Minimum IoU required before simple_iou center fallback may match.")
     return p.parse_args()
 
 
@@ -81,6 +83,8 @@ def main() -> None:
             sort_second_stage_iou=args.sort_second_stage_iou,
             sort_high_confidence=args.sort_high_confidence,
             sort_max_center_distance=args.sort_max_center_distance,
+            center_fallback_distance=args.center_fallback_distance,
+            center_fallback_min_iou=args.center_fallback_min_iou,
         )
     )
     args.output.resolve().parent.mkdir(parents=True, exist_ok=True)
@@ -119,6 +123,8 @@ def main() -> None:
                 "no_predict_ratio": 0.0 if num_predictions == 0 else no_predict_count / num_predictions,
                 "coordinate_frame": args.coordinate_frame,
                 "tracker_type": args.tracker_type,
+                "center_fallback_distance": args.center_fallback_distance,
+                "center_fallback_min_iou": args.center_fallback_min_iou,
             },
             ensure_ascii=False,
             indent=2,

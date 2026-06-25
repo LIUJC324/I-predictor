@@ -116,6 +116,8 @@ def summarize_track_diagnostics(
     sort_second_stage_iou: float = 0.15,
     sort_high_confidence: float = 0.5,
     sort_max_center_distance: float = 180.0,
+    center_fallback_distance: float = 0.0,
+    center_fallback_min_iou: float = 0.0,
 ) -> Dict[str, Any]:
     if not path.is_file():
         return {
@@ -134,6 +136,8 @@ def summarize_track_diagnostics(
         second_stage_iou_threshold=sort_second_stage_iou,
         high_confidence_threshold=sort_high_confidence,
         max_center_distance=sort_max_center_distance,
+        center_fallback_distance=center_fallback_distance,
+        center_fallback_min_iou=center_fallback_min_iou,
     )
     frames = load_frames(
         path,
@@ -179,6 +183,8 @@ def summarize_track_diagnostics(
         "sort_second_stage_iou": float(sort_second_stage_iou),
         "sort_high_confidence": float(sort_high_confidence),
         "sort_max_center_distance": float(sort_max_center_distance),
+        "center_fallback_distance": float(center_fallback_distance),
+        "center_fallback_min_iou": float(center_fallback_min_iou),
         "min_confidence": float(min_confidence),
         "min_bbox_area_ratio": float(min_bbox_area_ratio),
         "max_bbox_area_ratio_filter": float(max_bbox_area_ratio_filter),
@@ -225,6 +231,10 @@ def build_clip_command(defaults: Dict[str, Any], clip: Dict[str, Any], output_di
         str(float(clip.get("sort_high_confidence", defaults.get("sort_high_confidence", 0.5)))),
         "--sort-max-center-distance",
         str(float(clip.get("sort_max_center_distance", defaults.get("sort_max_center_distance", 180.0)))),
+        "--center-fallback-distance",
+        str(float(clip.get("center_fallback_distance", defaults.get("center_fallback_distance", 0.0)))),
+        "--center-fallback-min-iou",
+        str(float(clip.get("center_fallback_min_iou", defaults.get("center_fallback_min_iou", 0.0)))),
         "--min-track-age",
         str(int(clip.get("min_track_age", defaults.get("min_track_age", 1)))),
         "--max-velocity-delta-norm",
@@ -323,6 +333,8 @@ def main() -> None:
             sort_second_stage_iou=float(clip.get("sort_second_stage_iou", defaults.get("sort_second_stage_iou", 0.15))),
             sort_high_confidence=float(clip.get("sort_high_confidence", defaults.get("sort_high_confidence", 0.5))),
             sort_max_center_distance=float(clip.get("sort_max_center_distance", defaults.get("sort_max_center_distance", 180.0))),
+            center_fallback_distance=float(clip.get("center_fallback_distance", defaults.get("center_fallback_distance", 0.0))),
+            center_fallback_min_iou=float(clip.get("center_fallback_min_iou", defaults.get("center_fallback_min_iou", 0.0))),
         )
         manifest["clips"].append(clip_record)
 

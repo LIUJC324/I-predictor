@@ -241,6 +241,8 @@ def render_clip(
         second_stage_iou_threshold=float(clip.get("sort_second_stage_iou", defaults.get("sort_second_stage_iou", 0.15))),
         high_confidence_threshold=float(clip.get("sort_high_confidence", defaults.get("sort_high_confidence", 0.5))),
         max_center_distance=float(clip.get("sort_max_center_distance", defaults.get("sort_max_center_distance", 180.0))),
+        center_fallback_distance=float(clip.get("center_fallback_distance", defaults.get("center_fallback_distance", 0.0))),
+        center_fallback_min_iou=float(clip.get("center_fallback_min_iou", defaults.get("center_fallback_min_iou", 0.0))),
     )
     diagnostics: Dict[str, Any] = {
         "clip": clip_id,

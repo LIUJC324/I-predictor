@@ -72,6 +72,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--sort-second-stage-iou", type=float, default=0.15, help="Low-confidence second-stage IoU for sort_like tracker.")
     parser.add_argument("--sort-high-confidence", type=float, default=0.5, help="High-confidence threshold for sort_like matching.")
     parser.add_argument("--sort-max-center-distance", type=float, default=180.0, help="Max predicted-center distance for sort_like matching.")
+    parser.add_argument("--center-fallback-distance", type=float, default=0.0, help="Optional simple_iou center-distance fallback; <=0 disables.")
+    parser.add_argument("--center-fallback-min-iou", type=float, default=0.0, help="Minimum IoU required before simple_iou center fallback may match.")
     parser.add_argument("--history-size", type=int, default=8, help="History length for predictor input.")
     parser.add_argument("--max-frames", type=int, default=600, help="Maximum frames to render.")
     parser.add_argument("--out-fps", type=float, default=0.0, help="Output FPS (<=0 means use input FPS, or 25 if unknown).")
@@ -394,6 +396,8 @@ def main() -> None:
         second_stage_iou_threshold=args.sort_second_stage_iou,
         high_confidence_threshold=args.sort_high_confidence,
         max_center_distance=args.sort_max_center_distance,
+        center_fallback_distance=args.center_fallback_distance,
+        center_fallback_min_iou=args.center_fallback_min_iou,
     )
 
     cap = cv2.VideoCapture(str(args.video.resolve()))

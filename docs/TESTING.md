@@ -221,6 +221,27 @@ python scripts/tune_tracker_lifecycle.py `
 
 当前结论：没有候选参数满足固定选择规则，继续保留 `simple_iou_baseline`。`simple_iou_looser_iou` 只能让拥挤横穿 `history_too_short` 下降约 `6.18%`，但 velocity jump 与 ID switch proxy 明显恶化。
 
+新增 center fallback 候选后仍保留该结论：
+
+- `simple_iou_center_120/180/240` 能让拥挤横穿 `history_too_short` 下降约 `27.97%`、`40.81%`、`49.38%`。
+- 但三者分别让总体 velocity jump 恶化约 `1631%`、`3413%`、`4725%`，不满足验收规则。
+- 因此 `center_fallback_distance` 和 `center_fallback_min_iou` 只作为实验入口，默认仍为 `0.0`。
+
+Serving 回归可使用以下三类 clip：
+
+```powershell
+python scripts/predict_from_frames.py `
+  --frames datasets\motion_samples\public_video_v2\clips\mixkit_4401_crosswalk_crowd\frames.jsonl `
+  --checkpoint outputs\train_runs\run_20260624_010107\best.pt `
+  --output outputs\diagnostics\serving_regression_crosswalk.jsonl `
+  --tracker-type simple_iou `
+  --min-track-age 8 `
+  --max-mean-uncertainty 43.215626 `
+  --device auto
+```
+
+检查 `quality_diagnostics` 中是否包含 `association_score` 和 `association_center_fallback`。
+
 ## 11. Uncertainty 阈值校准
 
 ```powershell
