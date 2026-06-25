@@ -227,7 +227,8 @@ python scripts/tune_tracker_lifecycle.py `
 - `simple_iou_center_120/180/240` 能让拥挤横穿 `history_too_short` 下降约 `27.97%`、`40.81%`、`49.38%`。
 - 但三者分别让总体 velocity jump 恶化约 `1631%`、`3413%`、`4725%`，不满足验收规则。
 - `simple_iou_center_120_gated_strict` 和 `simple_iou_center_180_gated_strict` 可把 velocity jump 恶化压到 `0%`，但 ID switch proxy 仍分别恶化约 `25.43%` 和 `27.84%`。
-- 因此 `center_fallback_distance`、`center_fallback_min_iou`、`center_fallback_max_speed` 和 `center_fallback_max_scale_ratio` 只作为实验入口，默认仍为 `0.0`。
+- `simple_iou_center_120_motion_consistent` 和 `simple_iou_center_180_motion_consistent` 可进一步降低 ID switch proxy 恶化，但短轨迹改善只有约 `3%`，仍不满足验收规则。
+- 因此 `center_fallback_distance`、`center_fallback_min_iou`、`center_fallback_max_speed`、`center_fallback_max_scale_ratio` 和 `center_fallback_min_velocity_cosine` 只作为实验入口，默认仍为禁用状态。
 
 Serving 回归可使用以下三类 clip：
 
@@ -242,7 +243,7 @@ python scripts/predict_from_frames.py `
   --device auto
 ```
 
-检查 `quality_diagnostics` 中是否包含 `association_score`、`association_center_fallback`、`association_center_speed` 和 `association_scale_ratio`。
+检查 `quality_diagnostics` 中是否包含 `association_score`、`association_center_fallback`、`association_center_speed`、`association_scale_ratio` 和 `association_velocity_cosine`。
 
 ## 11. Uncertainty 阈值校准
 

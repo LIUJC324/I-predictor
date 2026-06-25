@@ -199,8 +199,9 @@ python scripts/split_motion_samples.py `
 
 ## 近期工程结论
 
-- `simple_iou` 新增默认关闭的中心距离 fallback 参数：`center_fallback_distance`、`center_fallback_min_iou`、`center_fallback_max_speed` 和 `center_fallback_max_scale_ratio`，用于拥挤场景实验，不改变历史默认行为。
+- `simple_iou` 新增默认关闭的中心距离 fallback 参数：`center_fallback_distance`、`center_fallback_min_iou`、`center_fallback_max_speed`、`center_fallback_max_scale_ratio` 和 `center_fallback_min_velocity_cosine`，用于拥挤场景实验，不改变历史默认行为。
 - 2026-06-25 的 public-v2 lifecycle 调参显示，center fallback 能降低拥挤横穿场景的 `history_too_short`，但会显著放大 `velocity_jump_count`，因此暂不写入 `configs/public_video_v2.yaml` 默认配置。
 - 加入速度和尺度门控后，`simple_iou_center_120_gated_strict` 能把 velocity jump 恶化压到 `0%`，但 ID switch proxy 仍恶化约 `25.43%`，仍不满足固定验收规则。
+- 加入运动方向一致性后，`simple_iou_center_120_motion_consistent` 的 ID switch proxy 恶化降至约 `16.49%`，但拥挤横穿 `history_too_short` 只下降约 `3.23%`，仍不满足固定验收规则。
 - 当前默认 tracker 仍保持 `simple_iou`；`sort_like` 与 center fallback 只作为 A/B 或下一轮伪标签生成候选。
-- serving 输出的 `quality_diagnostics` 已包含 `association_score`、`association_center_fallback`、`association_center_speed` 和 `association_scale_ratio`，可用于判断轨迹是否由 fallback 续接以及续接是否可信。
+- serving 输出的 `quality_diagnostics` 已包含 `association_score`、`association_center_fallback`、`association_center_speed`、`association_scale_ratio` 和 `association_velocity_cosine`，可用于判断轨迹是否由 fallback 续接以及续接是否可信。

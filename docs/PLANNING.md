@@ -54,7 +54,7 @@ python scripts/health_check.py --profile core
 - `scripts/run_tracker_ab.py` 可在既有诊断 `frames.jsonl` 上自动生成 tracker A/B 报告。
 - 当前 A/B 显示 `sort_like` 在白天和夜间有改善，但拥挤路口 ID switch proxy 变差。
 - `scripts/tune_tracker_lifecycle.py` 已验证固定 lifecycle 候选，当前没有候选满足 public-v2 选择规则。
-- `simple_iou` 已提供默认关闭的中心距离 fallback 实验入口，参数为 `center_fallback_distance`、`center_fallback_min_iou`、`center_fallback_max_speed` 和 `center_fallback_max_scale_ratio`。当前 public-v2 调参显示，未门控版本会显著放大速度跳变；加入速度和尺度门控后仍会放大 ID switch proxy，因此不进入默认配置。
+- `simple_iou` 已提供默认关闭的中心距离 fallback 实验入口，参数为 `center_fallback_distance`、`center_fallback_min_iou`、`center_fallback_max_speed`、`center_fallback_max_scale_ratio` 和 `center_fallback_min_velocity_cosine`。当前 public-v2 调参显示，未门控版本会显著放大速度跳变；加入速度、尺度和运动方向门控后仍无法同时满足短轨迹改善与 ID 稳定，因此不进入默认配置。
 
 下一步：
 

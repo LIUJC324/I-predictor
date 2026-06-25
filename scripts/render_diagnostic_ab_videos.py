@@ -245,6 +245,7 @@ def render_clip(
         center_fallback_min_iou=float(clip.get("center_fallback_min_iou", defaults.get("center_fallback_min_iou", 0.0))),
         center_fallback_max_speed=float(clip.get("center_fallback_max_speed", defaults.get("center_fallback_max_speed", 0.0))),
         center_fallback_max_scale_ratio=float(clip.get("center_fallback_max_scale_ratio", defaults.get("center_fallback_max_scale_ratio", 0.0))),
+        center_fallback_min_velocity_cosine=float(clip.get("center_fallback_min_velocity_cosine", defaults.get("center_fallback_min_velocity_cosine", -1.0))),
     )
     diagnostics: Dict[str, Any] = {
         "clip": clip_id,

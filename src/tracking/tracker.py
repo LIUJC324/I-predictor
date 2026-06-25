@@ -169,6 +169,7 @@ class SimpleTrackManager:
         center_fallback_min_iou: float = 0.0,
         center_fallback_max_speed: float = 0.0,
         center_fallback_max_scale_ratio: float = 0.0,
+        center_fallback_min_velocity_cosine: float = -1.0,
     ) -> None:
         self.iou_threshold = float(iou_threshold)
         self.max_missed_frames = int(max_missed_frames)
@@ -177,6 +178,7 @@ class SimpleTrackManager:
         self.center_fallback_min_iou = float(center_fallback_min_iou)
         self.center_fallback_max_speed = float(center_fallback_max_speed)
         self.center_fallback_max_scale_ratio = float(center_fallback_max_scale_ratio)
+        self.center_fallback_min_velocity_cosine = float(center_fallback_min_velocity_cosine)
         self._current_timestamp = 0.0
         self._next_track_id = 1
         self._tracks: Dict[int, TrackState] = {}
@@ -184,6 +186,7 @@ class SimpleTrackManager:
         self._association_center_fallback: Dict[int, float] = {}
         self._association_center_speed: Dict[int, float] = {}
         self._association_scale_ratio: Dict[int, float] = {}
+        self._association_velocity_cosine: Dict[int, float] = {}
 
     def reset(self) -> None:
         self._next_track_id = 1
@@ -192,6 +195,7 @@ class SimpleTrackManager:
         self._association_center_fallback = {}
         self._association_center_speed = {}
         self._association_scale_ratio = {}
+        self._association_velocity_cosine = {}
 
     def active_tracks(self) -> Dict[int, TrackState]:
         return dict(self._tracks)
@@ -262,6 +266,7 @@ class SimpleTrackManager:
         self._association_center_fallback = {}
         self._association_center_speed = {}
         self._association_scale_ratio = {}
+        self._association_velocity_cosine = {}
         matches: Dict[int, int] = {}
         assigned_detections = set()
         scored_pairs: List[tuple[float, float, float, int, int]] = []
@@ -287,6 +292,12 @@ class SimpleTrackManager:
                 scale_ratio = _bbox_scale_ratio(track.last_bbox, detection.bbox)
                 if self.center_fallback_max_scale_ratio > 0 and scale_ratio > self.center_fallback_max_scale_ratio:
                     continue
+                velocity_cosine = self._fallback_velocity_cosine(track, detection, dt)
+                if (
+                    self.center_fallback_min_velocity_cosine > -1.0
+                    and velocity_cosine < self.center_fallback_min_velocity_cosine
+                ):
+                    continue
                 fallback_score = 1.0 - distance / max(self.center_fallback_distance, 1e-6)
                 scored_pairs.append((1.0 + fallback_score, fallback_score, 1.0, track_id, detection_index))
         scored_pairs.sort(reverse=True)
@@ -304,7 +315,28 @@ class SimpleTrackManager:
                 / max(float(self._current_timestamp) - float(track.last_timestamp), 1e-6)
             )
             self._association_scale_ratio[track_id] = _bbox_scale_ratio(track.last_bbox, detection.bbox)
+            self._association_velocity_cosine[track_id] = self._fallback_velocity_cosine(
+                track,
+                detection,
+                max(float(self._current_timestamp) - float(track.last_timestamp), 1e-6),
+            )
         return matches
+
+    @staticmethod
+    def _fallback_velocity_cosine(track: TrackState, detection: DetectionObservation, dt: float) -> float:
+        if not track.history:
+            return 1.0
+        prev = track.history[-1]
+        prev_vx, prev_vy = float(prev.velocity_x), float(prev.velocity_y)
+        prev_norm = math.hypot(prev_vx, prev_vy)
+        if prev_norm <= 1e-6:
+            return 1.0
+        cand_vx = (float(detection.center_x or 0.0) - float(prev.center_x)) / max(float(dt), 1e-6)
+        cand_vy = (float(detection.center_y or 0.0) - float(prev.center_y)) / max(float(dt), 1e-6)
+        cand_norm = math.hypot(cand_vx, cand_vy)
+        if cand_norm <= 1e-6:
+            return 1.0
+        return float((prev_vx * cand_vx + prev_vy * cand_vy) / max(prev_norm * cand_norm, 1e-6))
 
     def _allocate_track_id(self) -> int:
         track_id = self._next_track_id
@@ -405,6 +437,9 @@ class SimpleTrackManager:
         )
         observation.quality["association_scale_ratio"] = float(
             self._association_scale_ratio.get(track.track_id, 1.0)
+        )
+        observation.quality["association_velocity_cosine"] = float(
+            self._association_velocity_cosine.get(track.track_id, 1.0)
         )
         return observation
 
@@ -587,6 +622,7 @@ def build_track_manager(
     center_fallback_min_iou: float = 0.0,
     center_fallback_max_speed: float = 0.0,
     center_fallback_max_scale_ratio: float = 0.0,
+    center_fallback_min_velocity_cosine: float = -1.0,
 ) -> SimpleTrackManager:
     normalized = normalize_tracker_type(tracker_type)
     if normalized == "simple_iou":
@@ -598,6 +634,7 @@ def build_track_manager(
             center_fallback_min_iou=center_fallback_min_iou,
             center_fallback_max_speed=center_fallback_max_speed,
             center_fallback_max_scale_ratio=center_fallback_max_scale_ratio,
+            center_fallback_min_velocity_cosine=center_fallback_min_velocity_cosine,
         )
     return SortLikeTrackManager(
         iou_threshold=iou_threshold,

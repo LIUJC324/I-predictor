@@ -57,6 +57,22 @@ class SimpleTrackManagerFallbackTest(unittest.TestCase):
         self.assertEqual(second[0].quality["association_center_fallback"], 1.0)
         self.assertNotEqual(third[0].track_id, 1)
 
+    def test_center_fallback_rejects_reversed_motion_direction(self) -> None:
+        tracker = SimpleTrackManager(
+            iou_threshold=0.9,
+            center_fallback_distance=60.0,
+            center_fallback_min_velocity_cosine=0.5,
+        )
+
+        first = tracker.update(make_frame(0, 0.0, [0, 0, 10, 10]))
+        second = tracker.update(make_frame(1, 0.1, [10, 0, 20, 10]))
+        third = tracker.update(make_frame(2, 0.2, [-20, 0, -10, 10]))
+
+        self.assertEqual(first[0].track_id, 1)
+        self.assertEqual(second[0].track_id, 1)
+        self.assertEqual(second[0].quality["association_center_fallback"], 1.0)
+        self.assertNotEqual(third[0].track_id, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

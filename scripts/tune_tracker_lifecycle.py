@@ -126,6 +126,30 @@ CANDIDATES: List[Dict[str, Any]] = [
         "center_fallback_max_scale_ratio": 1.5,
     },
     {
+        "label": "simple_iou_center_120_motion_consistent",
+        "tracker_type": "simple_iou",
+        "tracker_iou_threshold": 0.3,
+        "max_missed_frames": 6,
+        "min_track_age": 8,
+        "center_fallback_distance": 120.0,
+        "center_fallback_min_iou": 0.0,
+        "center_fallback_max_speed": 800.0,
+        "center_fallback_max_scale_ratio": 1.5,
+        "center_fallback_min_velocity_cosine": 0.35,
+    },
+    {
+        "label": "simple_iou_center_180_motion_consistent",
+        "tracker_type": "simple_iou",
+        "tracker_iou_threshold": 0.3,
+        "max_missed_frames": 6,
+        "min_track_age": 8,
+        "center_fallback_distance": 180.0,
+        "center_fallback_min_iou": 0.0,
+        "center_fallback_max_speed": 800.0,
+        "center_fallback_max_scale_ratio": 1.5,
+        "center_fallback_min_velocity_cosine": 0.35,
+    },
+    {
         "label": "sort_like_default",
         "tracker_type": "sort_like",
         "tracker_iou_threshold": 0.3,
@@ -197,6 +221,7 @@ def _candidate_params(candidate: Dict[str, Any]) -> Dict[str, Any]:
         "center_fallback_min_iou": float(candidate.get("center_fallback_min_iou", 0.0)),
         "center_fallback_max_speed": float(candidate.get("center_fallback_max_speed", 0.0)),
         "center_fallback_max_scale_ratio": float(candidate.get("center_fallback_max_scale_ratio", 0.0)),
+        "center_fallback_min_velocity_cosine": float(candidate.get("center_fallback_min_velocity_cosine", -1.0)),
     }
 
 
@@ -242,6 +267,7 @@ def _run_prediction_status(
             center_fallback_min_iou=params["center_fallback_min_iou"],
             center_fallback_max_speed=params["center_fallback_max_speed"],
             center_fallback_max_scale_ratio=params["center_fallback_max_scale_ratio"],
+            center_fallback_min_velocity_cosine=params["center_fallback_min_velocity_cosine"],
         )
     )
     status_counts: Dict[str, int] = {}
@@ -302,6 +328,7 @@ def evaluate_clip(
         center_fallback_min_iou=params["center_fallback_min_iou"],
         center_fallback_max_speed=params["center_fallback_max_speed"],
         center_fallback_max_scale_ratio=params["center_fallback_max_scale_ratio"],
+        center_fallback_min_velocity_cosine=params["center_fallback_min_velocity_cosine"],
         min_track_age=params["min_track_age"],
         max_bbox_area_ratio=max_bbox,
         max_velocity_delta_norm=max_velocity_delta,
@@ -324,6 +351,7 @@ def evaluate_clip(
         center_fallback_min_iou=params["center_fallback_min_iou"],
         center_fallback_max_speed=params["center_fallback_max_speed"],
         center_fallback_max_scale_ratio=params["center_fallback_max_scale_ratio"],
+        center_fallback_min_velocity_cosine=params["center_fallback_min_velocity_cosine"],
     )
     prediction = _run_prediction_status(
         frames_by_session=frames_by_session,

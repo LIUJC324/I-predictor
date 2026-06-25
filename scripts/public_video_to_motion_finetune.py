@@ -72,6 +72,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--center-fallback-min-iou", type=float, default=0.0, help="Minimum IoU required before simple_iou center fallback may match.")
     p.add_argument("--center-fallback-max-speed", type=float, default=0.0, help="Max fallback center speed in px/s; <=0 disables.")
     p.add_argument("--center-fallback-max-scale-ratio", type=float, default=0.0, help="Max fallback bbox width/height ratio change; <=0 disables.")
+    p.add_argument("--center-fallback-min-velocity-cosine", type=float, default=-1.0, help="Minimum cosine between previous and fallback velocity; <-1 disables.")
     p.add_argument("--min-track-age", type=int, default=1, help="Drop samples whose last history point is younger than this track age.")
     p.add_argument(
         "--max-velocity-delta-norm",
@@ -217,6 +218,7 @@ def run_prepare(
     center_fallback_min_iou: float,
     center_fallback_max_speed: float,
     center_fallback_max_scale_ratio: float,
+    center_fallback_min_velocity_cosine: float,
     min_bbox_area_ratio: float,
     max_bbox_area_ratio: float,
     min_track_age: int,
@@ -269,6 +271,8 @@ def run_prepare(
         str(center_fallback_max_speed),
         "--center-fallback-max-scale-ratio",
         str(center_fallback_max_scale_ratio),
+        "--center-fallback-min-velocity-cosine",
+        str(center_fallback_min_velocity_cosine),
         "--min-bbox-area-ratio",
         str(min_bbox_area_ratio),
         "--max-bbox-area-ratio",
@@ -403,6 +407,7 @@ def main() -> None:
         center_fallback_min_iou=float(args.center_fallback_min_iou),
         center_fallback_max_speed=float(args.center_fallback_max_speed),
         center_fallback_max_scale_ratio=float(args.center_fallback_max_scale_ratio),
+        center_fallback_min_velocity_cosine=float(args.center_fallback_min_velocity_cosine),
         min_bbox_area_ratio=float(args.min_bbox_area_ratio),
         max_bbox_area_ratio=float(args.max_bbox_area_ratio),
         min_track_age=int(args.min_track_age),
@@ -446,6 +451,7 @@ def main() -> None:
             "min_iou": float(args.center_fallback_min_iou),
             "max_speed": float(args.center_fallback_max_speed),
             "max_scale_ratio": float(args.center_fallback_max_scale_ratio),
+            "min_velocity_cosine": float(args.center_fallback_min_velocity_cosine),
         },
         "filters": {
             "min_confidence": float(args.conf),

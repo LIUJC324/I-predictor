@@ -120,6 +120,7 @@ def summarize_track_diagnostics(
     center_fallback_min_iou: float = 0.0,
     center_fallback_max_speed: float = 0.0,
     center_fallback_max_scale_ratio: float = 0.0,
+    center_fallback_min_velocity_cosine: float = -1.0,
 ) -> Dict[str, Any]:
     if not path.is_file():
         return {
@@ -142,6 +143,7 @@ def summarize_track_diagnostics(
         center_fallback_min_iou=center_fallback_min_iou,
         center_fallback_max_speed=center_fallback_max_speed,
         center_fallback_max_scale_ratio=center_fallback_max_scale_ratio,
+        center_fallback_min_velocity_cosine=center_fallback_min_velocity_cosine,
     )
     frames = load_frames(
         path,
@@ -191,6 +193,7 @@ def summarize_track_diagnostics(
         "center_fallback_min_iou": float(center_fallback_min_iou),
         "center_fallback_max_speed": float(center_fallback_max_speed),
         "center_fallback_max_scale_ratio": float(center_fallback_max_scale_ratio),
+        "center_fallback_min_velocity_cosine": float(center_fallback_min_velocity_cosine),
         "min_confidence": float(min_confidence),
         "min_bbox_area_ratio": float(min_bbox_area_ratio),
         "max_bbox_area_ratio_filter": float(max_bbox_area_ratio_filter),
@@ -245,6 +248,8 @@ def build_clip_command(defaults: Dict[str, Any], clip: Dict[str, Any], output_di
         str(float(clip.get("center_fallback_max_speed", defaults.get("center_fallback_max_speed", 0.0)))),
         "--center-fallback-max-scale-ratio",
         str(float(clip.get("center_fallback_max_scale_ratio", defaults.get("center_fallback_max_scale_ratio", 0.0)))),
+        "--center-fallback-min-velocity-cosine",
+        str(float(clip.get("center_fallback_min_velocity_cosine", defaults.get("center_fallback_min_velocity_cosine", -1.0)))),
         "--min-track-age",
         str(int(clip.get("min_track_age", defaults.get("min_track_age", 1)))),
         "--max-velocity-delta-norm",
@@ -347,6 +352,7 @@ def main() -> None:
             center_fallback_min_iou=float(clip.get("center_fallback_min_iou", defaults.get("center_fallback_min_iou", 0.0))),
             center_fallback_max_speed=float(clip.get("center_fallback_max_speed", defaults.get("center_fallback_max_speed", 0.0))),
             center_fallback_max_scale_ratio=float(clip.get("center_fallback_max_scale_ratio", defaults.get("center_fallback_max_scale_ratio", 0.0))),
+            center_fallback_min_velocity_cosine=float(clip.get("center_fallback_min_velocity_cosine", defaults.get("center_fallback_min_velocity_cosine", -1.0))),
         )
         manifest["clips"].append(clip_record)
 

@@ -49,8 +49,9 @@
 - Public-video v2 uncertainty: 推荐 `max_mean_uncertainty=43.215626`，保留率 `75.14%`，保留样本 FDE `15.1080`，拒绝样本 FDE `20.9225`。
 - Public-video v2 test: 当前 target-domain v1 checkpoint 在 v2 test 上 FDE `13.5914`，常速度 baseline FDE `45.9557`。
 - Tracker lifecycle tuning: 没有候选参数满足固定规则；`simple_iou_looser_iou` 仅让拥挤横穿 `history_too_short` 下降约 `6.18%`，但 velocity jump 增加 `225%`、ID switch proxy 增加约 `20.96%`。
-- Center fallback tuning: 已为 `simple_iou` 增加默认关闭的 `center_fallback_distance` / `center_fallback_min_iou` / `center_fallback_max_speed` / `center_fallback_max_scale_ratio` 实验入口。`simple_iou_center_120/180/240` 可让拥挤横穿 `history_too_short` 分别下降约 `27.97%`、`40.81%`、`49.38%`，但 velocity jump 分别恶化约 `1631%`、`3413%`、`4725%`，因此不采纳为默认配置。
+- Center fallback tuning: 已为 `simple_iou` 增加默认关闭的 `center_fallback_distance` / `center_fallback_min_iou` / `center_fallback_max_speed` / `center_fallback_max_scale_ratio` / `center_fallback_min_velocity_cosine` 实验入口。`simple_iou_center_120/180/240` 可让拥挤横穿 `history_too_short` 分别下降约 `27.97%`、`40.81%`、`49.38%`，但 velocity jump 分别恶化约 `1631%`、`3413%`、`4725%`，因此不采纳为默认配置。
 - Gated center fallback tuning: `simple_iou_center_120_gated_strict` 可让拥挤横穿 `history_too_short` 下降约 `7.72%`，且 velocity jump 不恶化；`simple_iou_center_180_gated_strict` 下降约 `9.49%`，velocity jump 也不恶化。但两者 ID switch proxy 分别恶化约 `25.43%`、`27.84%`，仍不满足固定验收规则。
+- Motion-consistent fallback tuning: `simple_iou_center_120_motion_consistent` 将 ID switch proxy 恶化降至约 `16.49%`，`simple_iou_center_180_motion_consistent` 降至约 `19.59%`，但拥挤横穿 `history_too_short` 仅下降约 `3.23%`、`3.47%`，仍不满足固定验收规则。
 - Serving 回归: 已在 `mixkit_4401_crosswalk_crowd`、`mixkit_4442_times_square_sunny`、`mixkit_2026_dark_tunnel` 上确认 `prediction_status_counts`、`ok_ratio/no_predict_ratio`、`coordinate_frame` 和 `quality_diagnostics.association_*` 字段稳定输出；带 gated fallback 的 crosswalk 回归也已跑通。
 - Unit tests: 新增 `tests/`，覆盖 tracker fallback 速度/尺度门控和 `health_check` 测试发现；`health_check --profile core` 现在包含编译、unit tests 和 smoke 三项检查。
 

@@ -49,6 +49,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--center-fallback-min-iou", type=float, default=0.0, help="Minimum IoU required before simple_iou center fallback may match.")
     p.add_argument("--center-fallback-max-speed", type=float, default=0.0, help="Max fallback center speed in px/s; <=0 disables.")
     p.add_argument("--center-fallback-max-scale-ratio", type=float, default=0.0, help="Max fallback bbox width/height ratio change; <=0 disables.")
+    p.add_argument("--center-fallback-min-velocity-cosine", type=float, default=-1.0, help="Minimum cosine between previous and fallback velocity; <-1 disables.")
     p.add_argument("--min-track-age", type=int, default=1, help="Drop samples whose last history point is younger than this track age.")
     p.add_argument(
         "--max-velocity-delta-norm",
@@ -87,6 +88,7 @@ def main() -> None:
         center_fallback_min_iou=args.center_fallback_min_iou,
         center_fallback_max_speed=args.center_fallback_max_speed,
         center_fallback_max_scale_ratio=args.center_fallback_max_scale_ratio,
+        center_fallback_min_velocity_cosine=args.center_fallback_min_velocity_cosine,
         min_track_age=args.min_track_age,
         max_bbox_area_ratio=args.max_bbox_area_ratio,
         max_velocity_delta_norm=args.max_velocity_delta_norm,
@@ -110,6 +112,7 @@ def main() -> None:
         center_fallback_min_iou=args.center_fallback_min_iou,
         center_fallback_max_speed=args.center_fallback_max_speed,
         center_fallback_max_scale_ratio=args.center_fallback_max_scale_ratio,
+        center_fallback_min_velocity_cosine=args.center_fallback_min_velocity_cosine,
     )
     print(
         json.dumps(
@@ -134,6 +137,7 @@ def main() -> None:
                 "center_fallback_min_iou": args.center_fallback_min_iou,
                 "center_fallback_max_speed": args.center_fallback_max_speed,
                 "center_fallback_max_scale_ratio": args.center_fallback_max_scale_ratio,
+                "center_fallback_min_velocity_cosine": args.center_fallback_min_velocity_cosine,
                 "track_diagnostics": track_diagnostics,
             },
             ensure_ascii=False,

@@ -36,6 +36,7 @@ class PredictionPipelineConfig:
     center_fallback_min_iou: float = 0.0
     center_fallback_max_speed: float = 0.0
     center_fallback_max_scale_ratio: float = 0.0
+    center_fallback_min_velocity_cosine: float = -1.0
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
@@ -77,6 +78,7 @@ class MotionPredictionPipeline:
             center_fallback_min_iou=config.center_fallback_min_iou,
             center_fallback_max_speed=config.center_fallback_max_speed,
             center_fallback_max_scale_ratio=config.center_fallback_max_scale_ratio,
+            center_fallback_min_velocity_cosine=config.center_fallback_min_velocity_cosine,
         )
         self.projector = (
             HomographyProjector.from_flat(config.homography_pixel_to_ground)
@@ -203,6 +205,7 @@ class MotionPredictionPipeline:
             "association_center_fallback": float(quality.get("association_center_fallback", 0.0)),
             "association_center_speed": float(quality.get("association_center_speed", 0.0)),
             "association_scale_ratio": float(quality.get("association_scale_ratio", 1.0)),
+            "association_velocity_cosine": float(quality.get("association_velocity_cosine", 1.0)),
         }
 
     def _encode_history_states(self, history: List[TrackObservation]) -> tuple[Any, Optional[tuple[float, float, float]]]:
