@@ -20,6 +20,7 @@
 14. 新增 `scripts/calibrate_uncertainty_threshold.py`，用于在验证集上标定 serving no-predict 的不确定度阈值。
 15. 新增 `configs/public_video_v2.yaml` 和 `scripts/build_public_video_pack.py`，在无自采条件下固定公开视频来源、license、用途和场景标签。
 16. 新增 `scripts/eval_scene_slices.py`，可按类别、session、公开视频场景标签和质量切片输出 ADE/FDE 与常速度 baseline 对比。
+17. 新增 `scripts/tune_tracker_lifecycle.py`，可在 public-v2 既有 `frames.jsonl` 上比较固定 tracker lifecycle 候选，并记录 serving `prediction_status_counts`。
 
 ## 当前可复现结果
 
@@ -46,12 +47,15 @@
 - Public-video v2: 配置 10 段 Mixkit 素材，9 段进入 train/val/test，`mixkit_40917_junction_movement` 保留为 `qualitative_only`；split 为 train `10564`、val `917`、test `1967`，val/test 均包含 `car` 和 `person`。
 - Public-video v2 baseline: 当前 target-domain v1 checkpoint 在 v2 val 上 FDE `16.5411`，常速度 baseline FDE `67.8662`，KITTI checkpoint FDE `38.2870`。
 - Public-video v2 uncertainty: 推荐 `max_mean_uncertainty=43.215626`，保留率 `75.14%`，保留样本 FDE `15.1080`，拒绝样本 FDE `20.9225`。
+- Public-video v2 test: 当前 target-domain v1 checkpoint 在 v2 test 上 FDE `13.5914`，常速度 baseline FDE `45.9557`。
+- Tracker lifecycle tuning: 没有候选参数满足固定规则；`simple_iou_looser_iou` 仅让拥挤横穿 `history_too_short` 下降约 `6.18%`，但 velocity jump 增加 `225%`、ID switch proxy 增加约 `20.96%`。
 
 ## 当前可展示内容
 
 - `python scripts/health_check.py --profile core`：基础链路、脚本编译和 smoke 自检。
 - `python scripts/run_baseline_comparison.py --config configs/baseline_comparison.yaml --device auto`：指标复现。
 - `python scripts/run_tracker_ab.py --config configs/diagnostic_set.yaml`：固定诊断集 tracker A/B。
+- `python scripts/tune_tracker_lifecycle.py --config configs/public_video_v2.yaml --checkpoint outputs/train_runs/run_20260624_010107/best.pt --max-mean-uncertainty 43.215626 --device auto`：public-v2 tracker lifecycle 调参。
 - `python scripts/calibrate_uncertainty_threshold.py --config configs/target_domain_finetune.yaml --checkpoint outputs/train_runs/run_20260624_010107/best.pt --device auto`：不确定度阈值校准。
 - `python scripts/build_public_video_pack.py --config configs/public_video_v2.yaml --dry-run`：检查下一版公开视频包构建命令。
 - `python scripts/eval_scene_slices.py --config <config> --checkpoint <best.pt> --pack-config configs/public_video_v2.yaml --device auto`：分场景指标回归。
@@ -69,8 +73,8 @@
 
 ## 下一步优先级
 
-1. 保留 `simple_iou` 默认值，针对拥挤横穿场景继续调过滤阈值和 track lifecycle，重点降低 `history_too_short`。
-2. 用 `configs/target_domain_finetune_public_v2_session_split.yaml` 做短轮目标域微调，和历史随机划分指标分开记录。
-3. 将 `max_mean_uncertainty≈43.22` 作为 public-v2 no-predict 初始候选阈值，在拥挤、白天和低光视频上继续验证误拒绝比例。
-4. 为 public-v2 增加 test split 指标入口，避免只看 val。
+1. 保留 `simple_iou` 默认值，不采用当前 lifecycle 候选参数。
+2. 针对拥挤横穿场景设计轻量中心距离 fallback 或轨迹延续策略，重点降低 `history_too_short`，并继续用固定规则验收。
+3. 用 `configs/target_domain_finetune_public_v2_session_split.yaml` 做短轮目标域微调，和历史随机划分指标分开记录。
+4. 将 `max_mean_uncertainty≈43.22` 作为 public-v2 no-predict 初始候选阈值，在拥挤、白天和低光视频上继续验证误拒绝比例。
 5. 在数据和 tracker 稳定后，再考虑轻量邻居上下文或多假设输出头。

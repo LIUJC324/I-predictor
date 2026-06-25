@@ -202,7 +202,26 @@ python scripts/run_tracker_ab.py --config configs/diagnostic_set.yaml
 
 当前结论：`sort_like` 在白天和夜间场景更稳，但拥挤路口 ID switch proxy 变差，下一轮仍保留 `simple_iou` 为默认值。
 
-## 10. Uncertainty 阈值校准
+## 10. Tracker Lifecycle 调参
+
+只读取 public-v2 既有 `frames.jsonl`，不重跑 YOLO、不改 checkpoint：
+
+```powershell
+python scripts/tune_tracker_lifecycle.py `
+  --config configs/public_video_v2.yaml `
+  --checkpoint outputs/train_runs/run_20260624_010107/best.pt `
+  --max-mean-uncertainty 43.215626 `
+  --device auto
+```
+
+输出：
+
+- `outputs/diagnostics/tracker_lifecycle_tuning/tracker_lifecycle_tuning.json`
+- `outputs/diagnostics/tracker_lifecycle_tuning/tracker_lifecycle_tuning.md`
+
+当前结论：没有候选参数满足固定选择规则，继续保留 `simple_iou_baseline`。`simple_iou_looser_iou` 只能让拥挤横穿 `history_too_short` 下降约 `6.18%`，但 velocity jump 与 ID switch proxy 明显恶化。
+
+## 11. Uncertainty 阈值校准
 
 ```powershell
 python scripts/calibrate_uncertainty_threshold.py `
@@ -218,7 +237,7 @@ python scripts/calibrate_uncertainty_threshold.py `
 
 当前 public-v2 推荐 `max_mean_uncertainty=43.215626`。该阈值只作为 serving no-predict 的初始建议，不改变训练目标或模型结构。
 
-## 11. Public Video V2 构建检查
+## 12. Public Video V2 构建检查
 
 ```powershell
 python scripts/build_public_video_pack.py `
@@ -236,13 +255,25 @@ python scripts/build_public_video_pack.py `
 - `merged_motion_samples.jsonl`
 - split manifest 中 val/test 是否同时覆盖 `car` 与 `person`
 
-## 12. Scene Slice Metrics
+## 13. Scene Slice Metrics
 
 ```powershell
 python scripts/eval_scene_slices.py `
   --config configs/target_domain_finetune_public_v2_session_split.yaml `
   --checkpoint <checkpoint.pt> `
   --pack-config configs/public_video_v2.yaml `
+  --split val `
+  --device auto
+```
+
+正式 test split 回归：
+
+```powershell
+python scripts/eval_scene_slices.py `
+  --config configs/target_domain_finetune_public_v2_session_split.yaml `
+  --checkpoint <checkpoint.pt> `
+  --pack-config configs/public_video_v2.yaml `
+  --split test `
   --device auto
 ```
 

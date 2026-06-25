@@ -53,12 +53,14 @@ python scripts/health_check.py --profile core
 - 诊断统计包含短轨迹比例、bbox 占比、速度跳变和 ID switch proxy。
 - `scripts/run_tracker_ab.py` 可在既有诊断 `frames.jsonl` 上自动生成 tracker A/B 报告。
 - 当前 A/B 显示 `sort_like` 在白天和夜间有改善，但拥挤路口 ID switch proxy 变差。
+- `scripts/tune_tracker_lifecycle.py` 已验证固定 lifecycle 候选，当前没有候选满足 public-v2 选择规则。
 
 下一步：
 
-1. 保留 `simple_iou` 默认值，继续调拥挤场景过滤阈值和 track lifecycle。
-2. 将 `sort_like` 作为下一轮伪标签生成候选，但必须先通过拥挤场景复核。
-3. 若拥挤场景仍明显抖动，再考虑引入外部 ByteTrack/SORT 实现。
+1. 保留 `simple_iou` 默认值，不采用当前 lifecycle 候选参数。
+2. 针对拥挤横穿场景设计轻量中心距离 fallback 或轨迹延续策略。
+3. 将 `sort_like` 作为伪标签生成候选，但必须先通过拥挤场景复核。
+4. 若轻量 fallback 仍不能降低短轨迹，再考虑引入外部 ByteTrack/SORT 实现。
 
 验收：
 

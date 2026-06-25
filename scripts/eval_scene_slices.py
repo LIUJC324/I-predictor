@@ -22,6 +22,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--config", type=Path, required=True)
     p.add_argument("--checkpoint", type=Path, required=True)
     p.add_argument("--pack-config", type=Path, default=None, help="Optional public-video pack config for scene tags.")
+    p.add_argument("--split", choices=("val", "test"), default="val", help="Dataset split to evaluate.")
     p.add_argument("--device", type=str, default=None)
     p.add_argument("--output-json", type=Path, default=PROJECT_ROOT / "outputs" / "diagnostics" / "scene_slice_metrics.json")
     p.add_argument("--output-md", type=Path, default=PROJECT_ROOT / "outputs" / "diagnostics" / "scene_slice_metrics.md")
@@ -153,6 +154,7 @@ def write_markdown(report: Dict[str, Any], path: Path) -> None:
         "",
         f"- Config: `{report['config']}`",
         f"- Checkpoint: `{report['checkpoint']}`",
+        f"- Split: `{report['split']}`",
         f"- Samples: `{report['num_samples']}`",
         "",
         "| group | n | ADE | FDE | CV ADE | CV FDE | FDE gain |",
@@ -198,17 +200,28 @@ def main() -> None:
     model_cfg = cfg["model"]
     train_path = data_cfg.get("train_samples_path")
     val_path = data_cfg.get("val_samples_path")
+    test_path = data_cfg.get("test_samples_path")
     if isinstance(train_path, str) and train_path.strip() and isinstance(val_path, str) and val_path.strip():
+        if args.split == "test":
+            if not isinstance(test_path, str) or not test_path.strip():
+                raise ValueError("--split test requires data.test_samples_path in the config.")
+            sample_path = test_path
+            max_samples = _parse_max_samples_cap(data_cfg.get("max_samples_test"))
+        else:
+            sample_path = val_path
+            max_samples = _parse_max_samples_cap(data_cfg.get("max_samples_val"))
         val_set = MotionPredictionDataset(
-            sample_path=val_path,
+            sample_path=sample_path,
             spatial_size=int(data_cfg.get("spatial_size", 32)),
             default_spatial_channels=int(data_cfg.get("spatial_channels", 6)),
-            max_samples=_parse_max_samples_cap(data_cfg.get("max_samples_val")),
+            max_samples=max_samples,
             max_samples_seed=int(cfg.get("seed", 42)),
             agent_centric=bool(data_cfg.get("agent_centric", False)),
             quality_feature_schema=str(data_cfg.get("quality_feature_schema", "legacy_v1")),
         )
     else:
+        if args.split == "test":
+            raise ValueError("--split test requires explicit data.test_samples_path.")
         _train_set, val_set, _subset = build_train_val_datasets(torch=torch, cfg=cfg)
     raw_samples = raw_samples_from_dataset(val_set)
 
@@ -289,6 +302,7 @@ def main() -> None:
     report = {
         "config": str(args.config.resolve()),
         "checkpoint": str(args.checkpoint.resolve()),
+        "split": args.split,
         "pack_config": None if pack_config_path is None else str(pack_config_path.resolve()),
         "device": str(device),
         "device_note": device_note,
