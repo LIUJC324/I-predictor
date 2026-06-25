@@ -13,6 +13,10 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from scripts.build_diagnostic_set import summarize_frames, summarize_samples, summarize_track_diagnostics  # noqa: E402
 
 
 def load_yaml(path: Path) -> Dict[str, Any]:
@@ -78,6 +82,45 @@ def _run(cmd: List[str], *, dry_run: bool) -> None:
         subprocess.run(cmd, check=True, cwd=str(PROJECT_ROOT))
 
 
+def _build_diagnostics(
+    *,
+    clip: Dict[str, Any],
+    pack: Dict[str, Any],
+    frames_path: Path,
+    samples_path: Path,
+    diagnostics_path: Path,
+    dry_run: bool,
+) -> Dict[str, Any]:
+    if dry_run:
+        return {"path": str(diagnostics_path), "status": "planned"}
+    diagnostics = {
+        "path": str(diagnostics_path),
+        "frames": summarize_frames(frames_path),
+        "samples": summarize_samples(samples_path),
+        "track_diagnostics": summarize_track_diagnostics(
+            frames_path,
+            iou_threshold=float(_clip_value(clip, pack, "tracker_iou_threshold", 0.3)),
+            max_missed_frames=int(_clip_value(clip, pack, "max_missed_frames", 6)),
+            max_history=max(
+                int(_clip_value(clip, pack, "history_size", 8))
+                + int(_clip_value(clip, pack, "future_steps", 5)),
+                32,
+            ),
+            tracker_type=str(_clip_value(clip, pack, "tracker_type", "simple_iou")),
+            short_track_age=int(_clip_value(clip, pack, "min_track_age", 1)),
+            velocity_jump_threshold=float(_clip_value(clip, pack, "max_velocity_delta_norm", 0.0)),
+            min_confidence=float(_clip_value(clip, pack, "confidence_threshold", 0.0)),
+            min_bbox_area_ratio=float(_clip_value(clip, pack, "min_bbox_area_ratio", 0.0)),
+            max_bbox_area_ratio_filter=float(_clip_value(clip, pack, "max_bbox_area_ratio", 1.0)),
+            sort_second_stage_iou=float(_clip_value(clip, pack, "sort_second_stage_iou", 0.15)),
+            sort_high_confidence=float(_clip_value(clip, pack, "sort_high_confidence", 0.5)),
+            sort_max_center_distance=float(_clip_value(clip, pack, "sort_max_center_distance", 180.0)),
+        ),
+    }
+    diagnostics_path.write_text(json.dumps(diagnostics, ensure_ascii=False, indent=2), encoding="utf-8")
+    return diagnostics
+
+
 def _build_clip(
     *,
     clip: Dict[str, Any],
@@ -89,6 +132,7 @@ def _build_clip(
     video_path = clip_dir / "source.mp4"
     frames_path = clip_dir / "frames.jsonl"
     samples_path = clip_dir / "motion_samples.jsonl"
+    diagnostics_path = clip_dir / "diagnostics.json"
     download_url = str(clip.get("download_url") or f"https://assets.mixkit.co/videos/{clip['mixkit_id']}/{clip['mixkit_id']}-720.mp4")
 
     if args.dry_run:
@@ -186,6 +230,15 @@ def _build_clip(
         ]
         source_note.write_text("\n".join(note) + "\n", encoding="utf-8")
 
+    diagnostics = _build_diagnostics(
+        clip=clip,
+        pack=pack,
+        frames_path=frames_path,
+        samples_path=samples_path,
+        diagnostics_path=diagnostics_path,
+        dry_run=args.dry_run,
+    )
+
     return {
         "id": clip["id"],
         "session_id": _session_id(clip),
@@ -196,6 +249,10 @@ def _build_clip(
         "download_url": download_url,
         "frames": str(frames_path),
         "samples": str(samples_path),
+        "diagnostics": str(diagnostics_path),
+        "frames_summary": diagnostics.get("frames", {}),
+        "samples_summary": diagnostics.get("samples", {}),
+        "track_diagnostics": diagnostics.get("track_diagnostics", {}),
         "status": status,
     }
 

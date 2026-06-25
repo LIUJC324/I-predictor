@@ -129,7 +129,7 @@ python scripts/eval_scene_slices.py `
   --device auto
 ```
 
-当前 `public_video_v2` 覆盖 9 段 Mixkit 素材，包含白天、夜间、雨天/低光、拥挤、行人过街、路口、近景大框等标签。每段视频必须保留 `source_page` 和 license 记录。
+当前 `public_video_v2` 配置 10 段 Mixkit 素材，其中 9 段进入 train/val/test，`mixkit_40917_junction_movement` 作为 `qualitative_only` 保留。数据包覆盖白天、夜间、雨天/低光、拥挤、行人过街、路口、近景大框等标签。每段视频必须保留 `source_page`、license 记录和 `diagnostics.json`。
 
 ## A/B Rendering
 

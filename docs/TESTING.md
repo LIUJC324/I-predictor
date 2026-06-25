@@ -92,6 +92,14 @@ python scripts/split_motion_samples.py `
   --pack-config configs/public_video_v2.yaml
 ```
 
+当前 public-v2 固定划分结果：
+
+- train: `10564`
+- val: `917`
+- test: `1967`
+- test 有效 session: `mixkit_2026_dark_tunnel`、`mixkit_4442_times_square_sunny`
+- `mixkit_40917_junction_movement` 保留为 `qualitative_only`，不进入合并样本。
+
 ## 5. Artifact Audit
 
 ```powershell
@@ -208,7 +216,7 @@ python scripts/calibrate_uncertainty_threshold.py `
 - `outputs/diagnostics/uncertainty_calibration.json`
 - `outputs/diagnostics/uncertainty_calibration.md`
 
-当前推荐 `max_mean_uncertainty=57.9563`。该阈值只作为 serving no-predict 的初始建议，不改变训练目标或模型结构。
+当前 public-v2 推荐 `max_mean_uncertainty=43.215626`。该阈值只作为 serving no-predict 的初始建议，不改变训练目标或模型结构。
 
 ## 11. Public Video V2 构建检查
 
@@ -224,6 +232,7 @@ python scripts/build_public_video_pack.py `
 
 - `datasets/motion_samples/public_video_v2/manifest.json`
 - 每段 clip 的 `source_note.txt`
+- 每段 clip 的 `diagnostics.json`
 - `merged_motion_samples.jsonl`
 - split manifest 中 val/test 是否同时覆盖 `car` 与 `person`
 

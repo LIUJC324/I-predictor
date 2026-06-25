@@ -1,6 +1,6 @@
 # 当前状态
 
-更新时间：2026-06-24
+更新时间：2026-06-25
 
 ## 已完成
 
@@ -43,6 +43,9 @@
 - Session split: train `7711`、val `234`、test `1453`，划分 manifest 位于 `datasets/motion_samples/open_mixkit_pack/splits/motion_samples_split_manifest.json`。
 - Tracker A/B: `sort_like` 在 `day_highway` 和 `night_traffic` 上降低短轨迹比例；`crowded_intersection` 的 ID switch proxy 从 `105` 增至 `111`，因此暂不替换默认 tracker。
 - Uncertainty calibration: 推荐 `max_mean_uncertainty=57.9563`，保留率 `75.02%`，保留样本 FDE `12.8281`，拒绝样本 FDE `20.4892`。
+- Public-video v2: 配置 10 段 Mixkit 素材，9 段进入 train/val/test，`mixkit_40917_junction_movement` 保留为 `qualitative_only`；split 为 train `10564`、val `917`、test `1967`，val/test 均包含 `car` 和 `person`。
+- Public-video v2 baseline: 当前 target-domain v1 checkpoint 在 v2 val 上 FDE `16.5411`，常速度 baseline FDE `67.8662`，KITTI checkpoint FDE `38.2870`。
+- Public-video v2 uncertainty: 推荐 `max_mean_uncertainty=43.215626`，保留率 `75.14%`，保留样本 FDE `15.1080`，拒绝样本 FDE `20.9225`。
 
 ## 当前可展示内容
 
@@ -66,8 +69,8 @@
 
 ## 下一步优先级
 
-1. 正式构建 `public_video_v2`，生成 usage/session split，并确认 val/test 同时包含 `car` 和 `person`。
+1. 保留 `simple_iou` 默认值，针对拥挤横穿场景继续调过滤阈值和 track lifecycle，重点降低 `history_too_short`。
 2. 用 `configs/target_domain_finetune_public_v2_session_split.yaml` 做短轮目标域微调，和历史随机划分指标分开记录。
-3. 保留 `simple_iou` 默认值，针对拥挤场景继续调过滤阈值和 track lifecycle。
-4. 将 `max_mean_uncertainty≈57.96` 作为 no-predict 初始候选阈值，在更多定性视频上验证误拒绝比例。
+3. 将 `max_mean_uncertainty≈43.22` 作为 public-v2 no-predict 初始候选阈值，在拥挤、白天和低光视频上继续验证误拒绝比例。
+4. 为 public-v2 增加 test split 指标入口，避免只看 val。
 5. 在数据和 tracker 稳定后，再考虑轻量邻居上下文或多假设输出头。

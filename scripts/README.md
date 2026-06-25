@@ -24,7 +24,7 @@ Run scripts from the repository root.
 - `rebuild_motion_samples_from_frames.py`: rebuild samples from existing `frames.jsonl`.
 - `merge_motion_samples_jsonl.py`: merge multiple sample JSONL files.
 - `split_motion_samples.py`: split sample JSONL by session into train/val/test files.
-- `build_public_video_pack.py`: build a YAML-defined public-video pseudo-label pack such as `public_video_v2`.
+- `build_public_video_pack.py`: build a YAML-defined public-video pseudo-label pack such as `public_video_v2`, including per-clip `diagnostics.json`.
 
 ## Training, Evaluation, And Display
 

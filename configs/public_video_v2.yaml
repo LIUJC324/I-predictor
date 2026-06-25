@@ -20,6 +20,7 @@ pack:
   min_track_age: 8
   max_velocity_delta_norm: 2500.0
   motion_dt: 0.1
+  recommended_max_mean_uncertainty: 43.215626
 
 clips:
   - id: mixkit_4331_traffic_rainy_night
@@ -91,8 +92,17 @@ clips:
     title: Vehicular movement on the roads at a junction
     source_page: https://mixkit.co/free-stock-video/vehicular-movement-on-the-roads-at-a-junction-40917/
     download_url: https://assets.mixkit.co/videos/40917/40917-720.mp4
-    usage: test
+    usage: qualitative_only
     scene_tags: [crowded, junction, vehicle, pedestrian, aerial]
+
+  - id: mixkit_2026_dark_tunnel
+    mixkit_id: 2026
+    slug: dark_tunnel
+    title: Driving in a dark tunnel
+    source_page: https://mixkit.co/free-stock-video/driving-in-a-dark-tunnel-2026/
+    download_url: https://assets.mixkit.co/videos/2026/2026-720.mp4
+    usage: test
+    scene_tags: [night, low_light, tunnel, vehicle, ego_view]
 
   - id: mixkit_4442_times_square_sunny
     mixkit_id: 4442
