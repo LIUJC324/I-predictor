@@ -1,0 +1,29 @@
+# Public-video v2 comparison. New public-v2 checkpoint is skipped until trained.
+output:
+  json: outputs/diagnostics/public_video_v2_baseline_comparison.json
+  markdown: outputs/diagnostics/public_video_v2_baseline_comparison.md
+
+runs:
+  - label: kitti_v2_on_public_v2
+    domain: public_video_v2_pixel
+    config: configs/target_domain_finetune_public_v2_session_split.yaml
+    checkpoint: outputs/train_runs/run_20260420_234823/best.pt
+    expected_coordinate_frame: pixel
+    expected_agent_centric: false
+    notes: "KITTI pixel checkpoint evaluated on public-video v2 validation split."
+
+  - label: target_domain_v1_on_public_v2
+    domain: public_video_v2_pixel
+    config: configs/target_domain_finetune_public_v2_session_split.yaml
+    checkpoint: outputs/train_runs/run_20260624_010107/best.pt
+    expected_coordinate_frame: pixel
+    expected_agent_centric: false
+    notes: "Current public-video v1 finetune evaluated on public-video v2 validation split."
+
+  - label: public_v2_session_finetune
+    domain: public_video_v2_pixel
+    config: configs/target_domain_finetune_public_v2_session_split.yaml
+    checkpoint: outputs/train_runs/run_public_video_v2_session_split/best.pt
+    expected_coordinate_frame: pixel
+    expected_agent_centric: false
+    notes: "Placeholder for the next short-run public-video v2 finetune checkpoint."

@@ -10,6 +10,7 @@ Run scripts from the repository root.
 - `audit_prediction_artifacts.py`: check diagnostic artifacts, checkpoints, horizon, and coordinate-domain assumptions.
 - `run_baseline_comparison.py`: compare model metrics with constant-velocity baseline.
 - `run_tracker_ab.py`: compare `simple_iou` and `sort_like` on existing diagnostic `frames.jsonl`.
+- `eval_scene_slices.py`: report ADE/FDE by class, session, scene tag, and quality slice.
 - `render_diagnostic_ab_videos.py`: render history, constant velocity, KITTI checkpoint, and target-domain checkpoint into one A/B video.
 
 ## Data Conversion
@@ -23,6 +24,7 @@ Run scripts from the repository root.
 - `rebuild_motion_samples_from_frames.py`: rebuild samples from existing `frames.jsonl`.
 - `merge_motion_samples_jsonl.py`: merge multiple sample JSONL files.
 - `split_motion_samples.py`: split sample JSONL by session into train/val/test files.
+- `build_public_video_pack.py`: build a YAML-defined public-video pseudo-label pack such as `public_video_v2`.
 
 ## Training, Evaluation, And Display
 

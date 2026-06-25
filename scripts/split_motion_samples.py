@@ -19,6 +19,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--test-ratio", type=float, default=0.15)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--prefix", type=str, default="motion_samples")
+    p.add_argument("--pack-config", type=Path, default=None, help="Optional public-video pack config with per-session usage roles.")
     return p.parse_args()
 
 
@@ -79,6 +80,29 @@ def allocate_sessions(sessions: List[str], val_ratio: float, test_ratio: float, 
     return roles
 
 
+def load_pack_roles(path: Path, sessions: List[str]) -> Dict[str, str]:
+    import yaml
+
+    with path.open("r", encoding="utf-8") as fp:
+        cfg = yaml.safe_load(fp)
+    configured: Dict[str, str] = {}
+    for clip in cfg.get("clips", []):
+        sid = str(clip.get("session_id") or clip.get("id") or "").strip()
+        usage = str(clip.get("usage", "train")).strip().lower()
+        if usage == "qualitative_only":
+            usage = "ignore"
+        if sid:
+            configured[sid] = usage
+    allowed = {"train", "val", "test", "ignore"}
+    bad_roles = {sid: role for sid, role in configured.items() if role not in allowed}
+    if bad_roles:
+        raise ValueError(f"Unknown usage roles in {path}: {bad_roles}")
+    missing = [sid for sid in sessions if sid not in configured]
+    if missing:
+        raise ValueError(f"Sessions missing from pack config usage roles: {missing}")
+    return {sid: configured[sid] for sid in sessions}
+
+
 def summarize(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     classes: Counter[str] = Counter()
     sessions = set()
@@ -107,10 +131,18 @@ def main() -> None:
     by_session: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for row in rows:
         by_session[session_id(row)].append(row)
-    roles = allocate_sessions(sorted(by_session), args.val_ratio, args.test_ratio, args.seed)
+    if args.pack_config is not None:
+        roles = load_pack_roles(args.pack_config.resolve(), sorted(by_session))
+    else:
+        roles = allocate_sessions(sorted(by_session), args.val_ratio, args.test_ratio, args.seed)
     splits = {"train": [], "val": [], "test": []}
+    ignored: Dict[str, int] = {}
     for sid, bucket in by_session.items():
-        splits[roles[sid]].extend(bucket)
+        role = roles[sid]
+        if role == "ignore":
+            ignored[sid] = len(bucket)
+            continue
+        splits[role].extend(bucket)
 
     output_dir = args.output_dir.resolve()
     paths = {
@@ -123,7 +155,9 @@ def main() -> None:
         "seed": int(args.seed),
         "val_ratio": float(args.val_ratio),
         "test_ratio": float(args.test_ratio),
+        "pack_config": None if args.pack_config is None else str(args.pack_config.resolve()),
         "session_roles": dict(sorted(roles.items())),
+        "ignored_sessions": dict(sorted(ignored.items())),
         "outputs": {split: str(path) for split, path in paths.items()},
         "counts": counts,
         "summary": {split: summarize(splits[split]) for split in splits},

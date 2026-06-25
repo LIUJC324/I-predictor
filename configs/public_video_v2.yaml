@@ -1,0 +1,104 @@
+# Public-video v2 pack for no-self-collection conditions.
+# Build command:
+#   python scripts/build_public_video_pack.py --config configs/public_video_v2.yaml --device cpu --max-frames 450
+# Split command:
+#   python scripts/split_motion_samples.py --input datasets/motion_samples/public_video_v2/merged_motion_samples.jsonl --output-dir datasets/motion_samples/public_video_v2/splits --pack-config configs/public_video_v2.yaml
+pack:
+  name: public_video_v2
+  output_root: datasets/motion_samples/public_video_v2
+  license_note: "Mixkit Stock Video Free License; verify each source_page before external publication."
+  license_url: https://mixkit.co/license/#videoFree
+  yolo_model: yolo11n.pt
+  confidence_threshold: 0.35
+  min_bbox_area_ratio: 0.00002
+  max_bbox_area_ratio: 0.18
+  history_size: 8
+  future_steps: 5
+  tracker_type: simple_iou
+  tracker_iou_threshold: 0.3
+  max_missed_frames: 6
+  min_track_age: 8
+  max_velocity_delta_norm: 2500.0
+  motion_dt: 0.1
+
+clips:
+  - id: mixkit_4331_traffic_rainy_night
+    mixkit_id: 4331
+    slug: traffic_rainy_night
+    title: Traffic on a rainy night
+    source_page: https://mixkit.co/free-stock-video/traffic-on-a-rainy-night-4331/
+    download_url: https://assets.mixkit.co/videos/4331/4331-720.mp4
+    usage: train
+    scene_tags: [night, rain, vehicle, pedestrian, low_light]
+
+  - id: mixkit_42368_highway_sunny
+    mixkit_id: 42368
+    slug: highway_sunny
+    title: Traveling on the highway on a sunny day
+    source_page: https://mixkit.co/free-stock-video/traveling-on-the-highway-on-a-sunny-day-42368/
+    download_url: https://assets.mixkit.co/videos/42368/42368-720.mp4
+    usage: train
+    scene_tags: [day, highway, vehicle]
+
+  - id: mixkit_4000_busy_street_fast
+    mixkit_id: 4000
+    slug: busy_street_fast
+    title: Busy street in the city
+    source_page: https://mixkit.co/free-stock-video/busy-street-in-the-city-4000/
+    download_url: https://assets.mixkit.co/videos/4000/4000-720.mp4
+    usage: train
+    scene_tags: [day, crowded, pedestrian, vehicle, fast_motion]
+
+  - id: mixkit_4332_times_square_rainy_night
+    mixkit_id: 4332
+    slug: times_square_rainy_night
+    title: Times Square during a rainy night
+    source_page: https://mixkit.co/free-stock-video/times-square-during-a-rainy-night-4332/
+    download_url: https://assets.mixkit.co/videos/4332/4332-720.mp4
+    usage: train
+    scene_tags: [night, rain, crowded, pedestrian, vehicle, low_light]
+
+  - id: mixkit_3428_street_people_dusk
+    mixkit_id: 3428
+    slug: street_people_dusk
+    title: Street with people walking at dusk
+    source_page: https://mixkit.co/free-stock-video/street-with-people-walking-at-dusk-3428/
+    download_url: https://assets.mixkit.co/videos/3428/3428-720.mp4
+    usage: train
+    scene_tags: [dusk, pedestrian, vehicle, low_light]
+
+  - id: mixkit_42039_night_traffic_car_view
+    mixkit_id: 42039
+    slug: night_traffic_car_view
+    title: View from inside a car in night traffic
+    source_page: https://mixkit.co/free-stock-video/view-from-inside-a-car-in-night-traffic-42039/
+    download_url: https://assets.mixkit.co/videos/42039/42039-720.mp4
+    usage: val
+    scene_tags: [night, vehicle, ego_view, low_light]
+
+  - id: mixkit_4401_crosswalk_crowd
+    mixkit_id: 4401
+    slug: crosswalk_crowd
+    title: Crowds of people cross a street junction
+    source_page: https://mixkit.co/free-stock-video/crowds-of-people-cross-a-street-junction-4401/
+    download_url: https://assets.mixkit.co/videos/4401/4401-720.mp4
+    usage: val
+    scene_tags: [day, crowded, pedestrian, crosswalk, vehicle]
+
+  - id: mixkit_40917_junction_movement
+    mixkit_id: 40917
+    slug: junction_movement
+    title: Vehicular movement on the roads at a junction
+    source_page: https://mixkit.co/free-stock-video/vehicular-movement-on-the-roads-at-a-junction-40917/
+    download_url: https://assets.mixkit.co/videos/40917/40917-720.mp4
+    usage: test
+    scene_tags: [crowded, junction, vehicle, pedestrian, aerial]
+
+  - id: mixkit_4442_times_square_sunny
+    mixkit_id: 4442
+    slug: times_square_sunny
+    title: Times Square during a sunny day
+    source_page: https://mixkit.co/free-stock-video/times-square-during-a-sunny-day-4442/
+    download_url: https://assets.mixkit.co/videos/4442/4442-720.mp4
+    usage: test
+    scene_tags: [day, crowded, pedestrian, vehicle, near_bbox]

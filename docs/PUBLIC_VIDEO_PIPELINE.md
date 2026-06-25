@@ -19,6 +19,7 @@
 
 - `scripts/public_video_to_motion_finetune.py`: 单段视频处理和可选微调。
 - `scripts/build_mixkit_open_video_pack.py`: 批量构建当前 Mixkit 公开视频包。
+- `scripts/build_public_video_pack.py`: 按 YAML 配置构建 `public_video_v2` 数据包。
 - `scripts/merge_motion_samples_jsonl.py`: 合并多段 motion samples。
 
 ## Current Target-Domain Checkpoint
@@ -77,6 +78,58 @@ python scripts/build_diagnostic_set.py --config configs/diagnostic_set.yaml
 - 最小 track age
 - 速度跳变保护
 - 输出目录和命令记录
+
+## Public Video V2 Pack
+
+在无法自采数据的前提下，下一版目标域数据包使用 `configs/public_video_v2.yaml` 固定公开视频来源、用途和场景标签。
+
+Dry-run 检查命令：
+
+```powershell
+python scripts/build_public_video_pack.py `
+  --config configs/public_video_v2.yaml `
+  --dry-run `
+  --max-frames 12 `
+  --device cpu
+```
+
+正式构建命令：
+
+```powershell
+python scripts/build_public_video_pack.py `
+  --config configs/public_video_v2.yaml `
+  --device cpu `
+  --max-frames 450
+```
+
+按配置中的 `usage` 固定 session split：
+
+```powershell
+python scripts/split_motion_samples.py `
+  --input datasets/motion_samples/public_video_v2/merged_motion_samples.jsonl `
+  --output-dir datasets/motion_samples/public_video_v2/splits `
+  --pack-config configs/public_video_v2.yaml
+```
+
+训练配置：
+
+- `configs/target_domain_finetune_public_v2_session_split.yaml`
+
+对比配置：
+
+- `configs/baseline_comparison_public_v2.yaml`
+
+分场景评估：
+
+```powershell
+python scripts/eval_scene_slices.py `
+  --config configs/target_domain_finetune_public_v2_session_split.yaml `
+  --checkpoint <checkpoint.pt> `
+  --pack-config configs/public_video_v2.yaml `
+  --device auto
+```
+
+当前 `public_video_v2` 覆盖 9 段 Mixkit 素材，包含白天、夜间、雨天/低光、拥挤、行人过街、路口、近景大框等标签。每段视频必须保留 `source_page` 和 license 记录。
 
 ## A/B Rendering
 

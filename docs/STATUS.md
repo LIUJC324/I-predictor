@@ -18,6 +18,8 @@
 12. 新增 `scripts/run_tracker_ab.py`，可在固定诊断集既有 `frames.jsonl` 上自动比较 `simple_iou` 与 `sort_like`，不重跑 YOLO、不改 checkpoint。
 13. 固化目标域 session 级 train/val/test 划分，新增 `configs/target_domain_finetune_session_split.yaml`。
 14. 新增 `scripts/calibrate_uncertainty_threshold.py`，用于在验证集上标定 serving no-predict 的不确定度阈值。
+15. 新增 `configs/public_video_v2.yaml` 和 `scripts/build_public_video_pack.py`，在无自采条件下固定公开视频来源、license、用途和场景标签。
+16. 新增 `scripts/eval_scene_slices.py`，可按类别、session、公开视频场景标签和质量切片输出 ADE/FDE 与常速度 baseline 对比。
 
 ## 当前可复现结果
 
@@ -48,6 +50,8 @@
 - `python scripts/run_baseline_comparison.py --config configs/baseline_comparison.yaml --device auto`：指标复现。
 - `python scripts/run_tracker_ab.py --config configs/diagnostic_set.yaml`：固定诊断集 tracker A/B。
 - `python scripts/calibrate_uncertainty_threshold.py --config configs/target_domain_finetune.yaml --checkpoint outputs/train_runs/run_20260624_010107/best.pt --device auto`：不确定度阈值校准。
+- `python scripts/build_public_video_pack.py --config configs/public_video_v2.yaml --dry-run`：检查下一版公开视频包构建命令。
+- `python scripts/eval_scene_slices.py --config <config> --checkpoint <best.pt> --pack-config configs/public_video_v2.yaml --device auto`：分场景指标回归。
 - `python scripts/predict_from_frames.py --frames <frames.jsonl> --checkpoint <best.pt> --output <predictions.jsonl>`：统一推理输出。
 - `python scripts/render_diagnostic_ab_videos.py --config configs/diagnostic_set.yaml`：生成三段 A/B 效果视频。
 - `outputs/effect_videos/diagnostic_ab/`：当前展示视频输出目录。
@@ -62,7 +66,8 @@
 
 ## 下一步优先级
 
-1. 保留 `simple_iou` 默认值，针对拥挤场景继续调过滤阈值和 track lifecycle。
-2. 用 session split 配置重新做一次短轮目标域微调，和历史随机划分指标分开记录。
-3. 将 `max_mean_uncertainty≈57.96` 作为 no-predict 初始候选阈值，在更多定性视频上验证误拒绝比例。
-4. 在数据和 tracker 稳定后，再考虑轻量邻居上下文或多假设输出头。
+1. 正式构建 `public_video_v2`，生成 usage/session split，并确认 val/test 同时包含 `car` 和 `person`。
+2. 用 `configs/target_domain_finetune_public_v2_session_split.yaml` 做短轮目标域微调，和历史随机划分指标分开记录。
+3. 保留 `simple_iou` 默认值，针对拥挤场景继续调过滤阈值和 track lifecycle。
+4. 将 `max_mean_uncertainty≈57.96` 作为 no-predict 初始候选阈值，在更多定性视频上验证误拒绝比例。
+5. 在数据和 tracker 稳定后，再考虑轻量邻居上下文或多假设输出头。

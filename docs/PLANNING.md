@@ -28,11 +28,13 @@ python scripts/health_check.py --profile core
 - `scripts/split_motion_samples.py` 已用于目标域公开伪标签包的 session 级划分。
 - `configs/target_domain_finetune_session_split.yaml` 固化 train/val/test 文件入口。
 - `motion_samples_split_manifest.json` 记录 session 归属、样本数、类别分布和 history/future 长度。
+- `configs/public_video_v2.yaml` 固定 9 段 Mixkit 公开视频的来源、license、用途和场景标签。
+- `scripts/build_public_video_pack.py` 可按配置构建下一版公开伪标签包。
 
 下一步优先：
 
-1. 用 session split 配置做短轮目标域训练，并与历史随机划分结果分开记录。
-2. 为公开视频伪标签标记用途：可训练、仅验证、仅定性观察。
+1. 正式构建 `public_video_v2`，并用 `--pack-config` 固化 usage/session split。
+2. 用 public-v2 session split 配置做短轮目标域训练，并与历史随机划分结果分开记录。
 3. 分场景统计指标：白天、夜间、拥挤、近景大框、短轨迹、低置信度。
 4. 每个 checkpoint 记录数据域、坐标系、样本数、配置、指标和命令。
 
@@ -70,6 +72,7 @@ python scripts/health_check.py --profile core
 - `src/serving/` 支持低质量输入输出 no-predict 状态，而不是盲目输出轨迹。
 - `scripts/calibrate_uncertainty_threshold.py` 可在验证集上统计 uncertainty 与 ADE/FDE 的关系。
 - 当前推荐 `max_mean_uncertainty≈57.96`，保留率约 75%，拒绝样本 FDE 明显更高。
+- `scripts/eval_scene_slices.py` 可按类别、session、场景标签和质量切片输出 ADE/FDE 与常速度 baseline。
 
 下一步：
 

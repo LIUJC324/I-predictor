@@ -83,6 +83,15 @@ python scripts/split_motion_samples.py `
 - test: `1453`
 - 配置入口：`configs/target_domain_finetune_session_split.yaml`
 
+`public_video_v2` 使用配置中的 `usage` 固定 session 归属：
+
+```powershell
+python scripts/split_motion_samples.py `
+  --input datasets/motion_samples/public_video_v2/merged_motion_samples.jsonl `
+  --output-dir datasets/motion_samples/public_video_v2/splits `
+  --pack-config configs/public_video_v2.yaml
+```
+
 ## 5. Artifact Audit
 
 ```powershell
@@ -117,6 +126,12 @@ python scripts/run_baseline_comparison.py --config configs/baseline_comparison.y
 - target-domain checkpoint FDE: `14.9319`
 - constant-velocity FDE: `64.6539`
 - FDE gain: `49.7219`
+
+public-v2 数据包构建后运行：
+
+```powershell
+python scripts/run_baseline_comparison.py --config configs/baseline_comparison_public_v2.yaml --device auto
+```
 
 ## 7. 统一预测输出
 
@@ -195,7 +210,41 @@ python scripts/calibrate_uncertainty_threshold.py `
 
 当前推荐 `max_mean_uncertainty=57.9563`。该阈值只作为 serving no-predict 的初始建议，不改变训练目标或模型结构。
 
-## 11. 人工检查清单
+## 11. Public Video V2 构建检查
+
+```powershell
+python scripts/build_public_video_pack.py `
+  --config configs/public_video_v2.yaml `
+  --dry-run `
+  --max-frames 12 `
+  --device cpu
+```
+
+正式构建时去掉 `--dry-run`。构建后检查：
+
+- `datasets/motion_samples/public_video_v2/manifest.json`
+- 每段 clip 的 `source_note.txt`
+- `merged_motion_samples.jsonl`
+- split manifest 中 val/test 是否同时覆盖 `car` 与 `person`
+
+## 12. Scene Slice Metrics
+
+```powershell
+python scripts/eval_scene_slices.py `
+  --config configs/target_domain_finetune_public_v2_session_split.yaml `
+  --checkpoint <checkpoint.pt> `
+  --pack-config configs/public_video_v2.yaml `
+  --device auto
+```
+
+输出：
+
+- `outputs/diagnostics/scene_slice_metrics.json`
+- `outputs/diagnostics/scene_slice_metrics.md`
+
+重点检查 `scene:night`、`scene:crowded`、`scene:pedestrian`、`quality:large_bbox`、`quality:low_confidence` 等切片是否仍优于常速度 baseline。
+
+## 13. 人工检查清单
 
 每次展示前至少检查：
 
@@ -205,7 +254,7 @@ python scripts/calibrate_uncertainty_threshold.py `
 4. target-domain 绿色轨迹是否整体比 KITTI 橙色轨迹更贴近伪标签趋势。
 5. `baseline_comparison.md` 与展示 checkpoint 路径一致。
 
-## 12. 不要误读的内容
+## 14. 不要误读的内容
 
 - 公开视频伪标签不是人工真值，不能作为安全指标。
 - 像素轨迹不是世界坐标，不能直接作为车辆控制轨迹。

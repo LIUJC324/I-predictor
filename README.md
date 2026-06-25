@@ -144,6 +144,22 @@ python scripts/calibrate_uncertainty_threshold.py `
 
 当前推荐 `max_mean_uncertainty` 约为 `57.96`，保留率约 `75%`；被拒绝样本的 FDE 明显更高，适合作为 serving no-predict 策略的初始阈值。
 
+无自采条件下的下一版公开视频包：
+
+```powershell
+python scripts/build_public_video_pack.py `
+  --config configs/public_video_v2.yaml `
+  --device cpu `
+  --max-frames 450
+
+python scripts/split_motion_samples.py `
+  --input datasets\motion_samples\public_video_v2\merged_motion_samples.jsonl `
+  --output-dir datasets\motion_samples\public_video_v2\splits `
+  --pack-config configs\public_video_v2.yaml
+```
+
+`public_video_v2` 固定 9 段 Mixkit 公开视频，显式记录 `source_page`、license、`scene_tags` 和 `usage`。该包仍是 YOLO 伪标签，不视为人工真值。
+
 ## Tracker 与输出语义
 
 `tracker_type` 支持：

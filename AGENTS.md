@@ -28,6 +28,8 @@ python scripts/predict_from_frames.py --frames outputs/smoke_tests/latest_frames
 
 涉及 tracker 鲁棒性时运行 `python scripts/run_tracker_ab.py --config configs/diagnostic_set.yaml`，只比较 tracker 变量，不重跑 YOLO。涉及 no-predict 策略时运行 `python scripts/calibrate_uncertainty_threshold.py --config configs/target_domain_finetune.yaml --checkpoint outputs/train_runs/run_20260624_010107/best.pt --device auto`，并把推荐阈值写入实验记录。
 
+涉及公开视频数据扩展时，优先修改 `configs/public_video_v2.yaml`，每段视频必须包含 `source_page`、`download_url`、`usage` 和 `scene_tags`。构建前先运行 `python scripts/build_public_video_pack.py --config configs/public_video_v2.yaml --dry-run`，确认命令和 license 记录无误。
+
 ## 提交与拉取请求规范
 
 提交信息使用简短中文祈使句或 conventional 前缀，例如 `feat: 增加统一推理接口`、`docs: 更新项目运行说明`。每次提交保持范围清晰：说明改动的流水线阶段、涉及配置、运行过的检查命令和关键指标变化。PR 应包含问题背景、主要改动、验证命令、受影响数据/配置，以及必要的输出路径或截图。
