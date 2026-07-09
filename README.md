@@ -18,10 +18,10 @@
 
 ## 环境安装
 
-建议使用 Python 3.10+：
+建议使用 Python 3.10/3.11。Windows 多 Python 环境下优先使用 `py -3.11`，避免默认 `python` 指向尚无完整 PyTorch 依赖的新版解释器：
 
 ```powershell
-python -m venv .venv
+py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
@@ -71,6 +71,22 @@ python scripts/health_check.py --profile core
 ```powershell
 python scripts/health_check.py --profile full --device auto
 ```
+
+如果本机 `python` 不是带有 PyTorch 的解释器，可改用：
+
+```powershell
+py -3.11 scripts/health_check.py --profile full --device auto
+```
+
+生成验收就绪汇总报告：
+
+```powershell
+py -3.11 scripts/generate_acceptance_report.py
+```
+
+输出：
+- `outputs/diagnostics/acceptance_report.json`
+- `outputs/diagnostics/acceptance_report.md`
 
 从 YOLO 输出构建 motion samples：
 

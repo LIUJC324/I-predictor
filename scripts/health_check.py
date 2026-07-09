@@ -40,6 +40,42 @@ def run_subprocess(name: str, cmd: List[str]) -> Dict[str, Any]:
     }
 
 
+def _json_report_failures(payload: Dict[str, Any]) -> List[str]:
+    failures: List[str] = []
+    if payload.get("status") in {"failed", "fail"}:
+        failures.append("top_level_status")
+    for run in payload.get("runs") or []:
+        if str(run.get("status", "ok")) != "ok":
+            failures.append(str(run.get("label", "run")))
+    for checkpoint in payload.get("checkpoints") or []:
+        status = str((checkpoint.get("checkpoint") or {}).get("status", "loaded"))
+        if status not in {"loaded", "ok"}:
+            failures.append(str(checkpoint.get("label", "checkpoint")))
+    return failures
+
+
+def apply_json_report_status(result: Dict[str, Any], report_path: Path) -> Dict[str, Any]:
+    checked = dict(result)
+    checked["json_report"] = str(report_path)
+    if checked.get("status") == "failed":
+        return checked
+    if not report_path.is_file():
+        checked["status"] = "failed"
+        checked["json_report_failures"] = ["missing_report"]
+        return checked
+    try:
+        payload = json.loads(report_path.read_text(encoding="utf-8"))
+    except Exception as exc:  # pragma: no cover - defensive against corrupt reports.
+        checked["status"] = "failed"
+        checked["json_report_failures"] = [f"unreadable_report:{exc}"]
+        return checked
+    failures = _json_report_failures(payload)
+    if failures:
+        checked["status"] = "failed"
+        checked["json_report_failures"] = failures
+    return checked
+
+
 def compile_python() -> Dict[str, Any]:
     ok = True
     for rel in ("src", "scripts", "tests"):
@@ -75,32 +111,40 @@ def main() -> None:
     if args.profile == "full":
         available, missing = full_assets_available()
         if available:
+            artifact_json = PROJECT_ROOT / "outputs" / "diagnostics" / "artifact_audit.json"
             checks.append(
-                run_subprocess(
-                    "artifact_audit",
-                    [
-                        sys.executable,
-                        str(PROJECT_ROOT / "scripts" / "audit_prediction_artifacts.py"),
-                        "--config",
-                        str(PROJECT_ROOT / "configs" / "diagnostic_set.yaml"),
-                        "--output-json",
-                        str(PROJECT_ROOT / "outputs" / "diagnostics" / "artifact_audit.json"),
-                        "--output-md",
-                        str(PROJECT_ROOT / "outputs" / "diagnostics" / "artifact_audit.md"),
-                    ],
+                apply_json_report_status(
+                    run_subprocess(
+                        "artifact_audit",
+                        [
+                            sys.executable,
+                            str(PROJECT_ROOT / "scripts" / "audit_prediction_artifacts.py"),
+                            "--config",
+                            str(PROJECT_ROOT / "configs" / "diagnostic_set.yaml"),
+                            "--output-json",
+                            str(artifact_json),
+                            "--output-md",
+                            str(PROJECT_ROOT / "outputs" / "diagnostics" / "artifact_audit.md"),
+                        ],
+                    ),
+                    artifact_json,
                 )
             )
+            baseline_json = PROJECT_ROOT / "outputs" / "diagnostics" / "baseline_comparison.json"
             checks.append(
-                run_subprocess(
-                    "baseline_comparison",
-                    [
-                        sys.executable,
-                        str(PROJECT_ROOT / "scripts" / "run_baseline_comparison.py"),
-                        "--config",
-                        str(PROJECT_ROOT / "configs" / "baseline_comparison.yaml"),
-                        "--device",
-                        args.device,
-                    ],
+                apply_json_report_status(
+                    run_subprocess(
+                        "baseline_comparison",
+                        [
+                            sys.executable,
+                            str(PROJECT_ROOT / "scripts" / "run_baseline_comparison.py"),
+                            "--config",
+                            str(PROJECT_ROOT / "configs" / "baseline_comparison.yaml"),
+                            "--device",
+                            args.device,
+                        ],
+                    ),
+                    baseline_json,
                 )
             )
         else:

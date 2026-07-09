@@ -5,6 +5,7 @@ Run scripts from the repository root.
 ## Current Diagnostic Loop
 
 - `health_check.py`: project-level core/full validation entrypoint.
+- `generate_acceptance_report.py`: summarize health, baseline, public-v2 split, tracker tuning, checkpoint, docs, risks, and next actions.
 - `smoke_test_pipeline.py`: minimal frame -> tracker -> sample -> model-forward smoke test.
 - `build_diagnostic_set.py`: rebuild the fixed public-video diagnostic set.
 - `audit_prediction_artifacts.py`: check diagnostic artifacts, checkpoints, horizon, and coordinate-domain assumptions.

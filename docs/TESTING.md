@@ -24,6 +24,19 @@ python scripts/health_check.py --profile full --device auto
 ```
 
 完整回归会额外运行 artifact audit 和 baseline comparison。
+Windows 多 Python 环境下，若默认 `python` 缺少 PyTorch，请使用 `py -3.11 scripts/health_check.py --profile full --device auto`。
+
+生成当前验收就绪汇总：
+
+```powershell
+py -3.11 scripts/generate_acceptance_report.py
+```
+
+输出：
+- `outputs/diagnostics/acceptance_report.json`
+- `outputs/diagnostics/acceptance_report.md`
+
+报告状态为 `ready_with_warnings` 表示工程闭环和关键指标证据齐全，但仍保留公开视频伪标签、未标定像素坐标和拥挤 tracker 风险；这不是生产安全验收通过。
 
 ## 2. 基础链路烟测
 

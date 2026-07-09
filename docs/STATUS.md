@@ -21,6 +21,7 @@
 15. 新增 `configs/public_video_v2.yaml` 和 `scripts/build_public_video_pack.py`，在无自采条件下固定公开视频来源、license、用途和场景标签。
 16. 新增 `scripts/eval_scene_slices.py`，可按类别、session、公开视频场景标签和质量切片输出 ADE/FDE 与常速度 baseline 对比。
 17. 新增 `scripts/tune_tracker_lifecycle.py`，可在 public-v2 既有 `frames.jsonl` 上比较固定 tracker lifecycle 候选，并记录 serving `prediction_status_counts`。
+18. 新增 `scripts/generate_acceptance_report.py`，可从已有 health check、baseline、public-v2 split、tracker tuning、checkpoint 和文档产物生成验收就绪报告。
 
 ## 当前可复现结果
 
@@ -58,6 +59,7 @@
 ## 当前可展示内容
 
 - `python scripts/health_check.py --profile core`：基础链路、脚本编译和 smoke 自检。
+- `py -3.11 scripts/generate_acceptance_report.py`：汇总当前验收证据、风险和下一步。
 - `python scripts/run_baseline_comparison.py --config configs/baseline_comparison.yaml --device auto`：指标复现。
 - `python scripts/run_tracker_ab.py --config configs/diagnostic_set.yaml`：固定诊断集 tracker A/B。
 - `python scripts/tune_tracker_lifecycle.py --config configs/public_video_v2.yaml --checkpoint outputs/train_runs/run_20260624_010107/best.pt --max-mean-uncertainty 43.215626 --device auto`：public-v2 tracker lifecycle 调参。

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -37,6 +39,38 @@ class HealthCheckTest(unittest.TestCase):
         command = run.call_args.args[1]
         self.assertEqual(command[1:4], ["-m", "unittest", "discover"])
         self.assertEqual(command[4], "tests")
+
+    def test_json_report_failure_overrides_successful_subprocess(self) -> None:
+        health_check = load_health_check_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = Path(tmp) / "baseline.json"
+            report_path.write_text(
+                json.dumps({"runs": [{"label": "target", "status": "failed"}]}),
+                encoding="utf-8",
+            )
+            result = health_check.apply_json_report_status(
+                {"name": "baseline_comparison", "status": "ok", "returncode": 0},
+                report_path,
+            )
+
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("target", result["json_report_failures"])
+
+    def test_json_report_checkpoint_unreadable_is_failure(self) -> None:
+        health_check = load_health_check_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = Path(tmp) / "artifact_audit.json"
+            report_path.write_text(
+                json.dumps({"checkpoints": [{"label": "ckpt", "checkpoint": {"status": "unreadable"}}]}),
+                encoding="utf-8",
+            )
+            result = health_check.apply_json_report_status(
+                {"name": "artifact_audit", "status": "ok", "returncode": 0},
+                report_path,
+            )
+
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("ckpt", result["json_report_failures"])
 
 
 if __name__ == "__main__":
