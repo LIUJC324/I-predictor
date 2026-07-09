@@ -36,7 +36,7 @@ py -3.11 scripts/generate_acceptance_report.py
 - `outputs/diagnostics/acceptance_report.json`
 - `outputs/diagnostics/acceptance_report.md`
 
-报告状态为 `ready_with_warnings` 表示工程闭环和关键指标证据齐全，但仍保留公开视频伪标签、未标定像素坐标和拥挤 tracker 风险；这不是生产安全验收通过。若已导出人工核验清单，报告会额外检查 `outputs/diagnostics/manual_review_cases.json`。
+报告状态为 `ready_with_warnings` 表示工程闭环和关键指标证据齐全，但仍保留公开视频伪标签、未标定像素坐标和拥挤 tracker 风险；这不是生产安全验收通过。若已导出人工核验清单，报告会额外检查 `outputs/diagnostics/manual_review_cases.json` 和 `outputs/diagnostics/manual_review_summary.json`。
 
 ## 2. 基础链路烟测
 
@@ -343,7 +343,25 @@ python scripts/export_manual_review_cases.py `
 
 - 清单应同时包含 no-predict 类样本和 `ok` 预测样本。
 - `reason_counts` 不应被单一原因完全占满；必要时调小 `--per-reason-limit`。
-- 人工复核后回填 `manual_label`、`reviewer` 和 `review_notes`，再汇总误拒绝、漏拒绝、明显方向错误和近景大框误导案例。
+- 人工复核后回填 `manual_label`、`review_status`、`reviewer` 和 `review_notes`。
+
+回填后汇总结果：
+
+```powershell
+python scripts/summarize_manual_review_results.py `
+  --review-csv outputs/diagnostics/manual_review_cases.csv
+```
+
+输出：
+
+- `outputs/diagnostics/manual_review_summary.json`
+- `outputs/diagnostics/manual_review_summary.md`
+
+检查内容：
+
+- `status=complete` 表示已达到 `--min-reviewed-cases` 和 `--min-reviewed-ratio`。
+- `critical_error_count` 和 `critical_error_ratio_reviewed` 用于定位误拒绝、漏拒绝、明显方向错误和近景大框误导案例。
+- 当前未人工回填时允许为 `pending`，但不能把它解释为已经完成了人工可信度验证。
 
 ## 15. 展示视频人工检查清单
 

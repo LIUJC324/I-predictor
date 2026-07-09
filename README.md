@@ -103,6 +103,17 @@ python scripts/export_manual_review_cases.py `
 - `outputs/diagnostics/manual_review_cases.csv`
 - `outputs/diagnostics/manual_review_cases.md`
 
+人工回填 `manual_review_cases.csv` 后汇总结果：
+
+```powershell
+python scripts/summarize_manual_review_results.py `
+  --review-csv outputs/diagnostics/manual_review_cases.csv
+```
+
+输出：
+- `outputs/diagnostics/manual_review_summary.json`
+- `outputs/diagnostics/manual_review_summary.md`
+
 从 YOLO 输出构建 motion samples：
 
 ```powershell
@@ -236,4 +247,5 @@ python scripts/split_motion_samples.py `
 - 加入运动方向一致性后，`simple_iou_center_120_motion_consistent` 的 ID switch proxy 恶化降至约 `16.49%`，但拥挤横穿 `history_too_short` 只下降约 `3.23%`，仍不满足固定验收规则。
 - 当前默认 tracker 仍保持 `simple_iou`；`sort_like` 与 center fallback 只作为 A/B 或下一轮伪标签生成候选。
 - serving 输出的 `quality_diagnostics` 已包含 `association_score`、`association_center_fallback`、`association_center_speed`、`association_scale_ratio` 和 `association_velocity_cosine`，可用于判断轨迹是否由 fallback 续接以及续接是否可信。
-- `export_manual_review_cases.py` 可从预测 JSONL 中按风险和场景多样性抽取人工核验样本，缓解公开视频伪标签缺少人工真值的问题；当前本地清单为 60 个样本，需组员回填 `manual_label` 和 `review_notes` 后才能作为人工核验结果。
+- `export_manual_review_cases.py` 可从预测 JSONL 中按风险和场景多样性抽取人工核验样本，缓解公开视频伪标签缺少人工真值的问题；当前本地清单为 60 个样本。
+- `summarize_manual_review_results.py` 可汇总组员回填后的 `manual_label`、`review_status` 和 `review_notes`，输出 reviewed ratio、标签分布和 critical error 比例；当前本地结果仍是 `pending`，因为 60 个样本尚未人工回填。

@@ -145,6 +145,28 @@ def summarize_manual_review_packet(root: Path) -> Dict[str, Any]:
     }
 
 
+def summarize_manual_review_results(root: Path) -> Dict[str, Any]:
+    path = root / "outputs" / "diagnostics" / "manual_review_summary.json"
+    payload = _load_json(path)
+    if payload is None:
+        return {"status": "warning", "source": _source(path, root), "summary": "人工核验结果尚未汇总"}
+    review_status = str(payload.get("status", "pending"))
+    reviewed_cases = int(payload.get("reviewed_cases", 0))
+    num_cases = int(payload.get("num_cases", 0))
+    reviewed_ratio = float(payload.get("reviewed_ratio", 0.0))
+    critical_errors = int(payload.get("critical_error_count", 0))
+    return {
+        "status": "pass" if review_status == "complete" else "warning",
+        "source": _source(path, root),
+        "review_status": review_status,
+        "reviewed_cases": reviewed_cases,
+        "num_cases": num_cases,
+        "reviewed_ratio": reviewed_ratio,
+        "critical_error_count": critical_errors,
+        "summary": f"{reviewed_cases}/{num_cases} reviewed, status={review_status}",
+    }
+
+
 def summarize_checkpoint(root: Path) -> Dict[str, Any]:
     path = root / "outputs" / "train_runs" / "run_20260624_010107" / "best.pt"
     return {
@@ -179,6 +201,7 @@ def build_acceptance_report(root: Path = PROJECT_ROOT) -> Dict[str, Any]:
         "public_video_v2_split": summarize_public_v2_split(root),
         "tracker_tuning": summarize_tracker_tuning(root),
         "manual_review_packet": summarize_manual_review_packet(root),
+        "manual_review_results": summarize_manual_review_results(root),
         "target_checkpoint": summarize_checkpoint(root),
         "docs": summarize_docs(root),
     }
@@ -190,8 +213,8 @@ def build_acceptance_report(root: Path = PROJECT_ROOT) -> Dict[str, Any]:
         "拥挤横穿场景仍存在短轨迹和 ID switch 风险，当前默认 tracker 保持保守配置。",
     ]
     next_actions = [
-        "完成人工核验清单复核并回填 manual_label / review_notes。",
-        "继续补充小规模人工核验集或标准数据集离线对照。",
+        "完成人工核验清单复核，运行 summarize_manual_review_results.py 生成结果汇总。",
+        "根据人工核验中的 critical error 分布修正 no-predict 阈值或 tracker 策略。",
         "引入可选 ByteTrack/SORT 类 tracker 作为 public-v2 A/B 对照。",
         "在 tracker 稳定后再做 public-v2 session split 短轮微调。",
     ]
