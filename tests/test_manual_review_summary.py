@@ -56,6 +56,24 @@ class ManualReviewSummaryTest(unittest.TestCase):
         self.assertEqual(summary["critical_error_count"], 2)
         self.assertAlmostEqual(summary["critical_error_ratio_reviewed"], 2 / 3)
         self.assertEqual(summary["pending_cases"], 1)
+        self.assertEqual(summary["invalid_label_count"], 0)
+
+    def test_invalid_manual_labels_block_complete_status(self) -> None:
+        module = load_summary_module()
+        rows = [
+            {"case_id": "a", "session_id": "day", "prediction_status": "ok", "reason": "routine_sample", "manual_label": "correct", "review_status": "reviewed"},
+            {"case_id": "b", "session_id": "night", "prediction_status": "ok", "reason": "low_confidence", "manual_label": "looks_good", "review_status": "reviewed"},
+            {"case_id": "c", "session_id": "crosswalk", "prediction_status": "ok", "reason": "crowding", "manual_label": "", "review_status": "reviewed"},
+        ]
+
+        summary = module.summarize_review_rows(rows, min_reviewed_cases=3, min_reviewed_ratio=1.0)
+
+        self.assertEqual(summary["status"], "invalid_labels")
+        self.assertEqual(summary["reviewed_cases"], 3)
+        self.assertEqual(summary["invalid_label_count"], 2)
+        self.assertIn("looks_good", summary["invalid_label_counts"])
+        self.assertIn("missing_label", summary["invalid_label_counts"])
+        self.assertIn("correct", summary["allowed_manual_labels"])
 
     def test_write_summary_outputs_json_and_markdown(self) -> None:
         module = load_summary_module()

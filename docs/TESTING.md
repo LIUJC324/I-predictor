@@ -344,6 +344,7 @@ python scripts/export_manual_review_cases.py `
 - 清单应同时包含 no-predict 类样本和 `ok` 预测样本。
 - `reason_counts` 不应被单一原因完全占满；必要时调小 `--per-reason-limit`。
 - 人工复核后回填 `manual_label`、`review_status`、`reviewer` 和 `review_notes`。
+- `manual_label` 只能使用：`correct`、`acceptable`、`minor_drift`、`wrong_direction`、`large_drift`、`false_positive_track`、`bad_no_predict`、`unsafe_prediction`、`unclear`。
 
 回填后汇总结果：
 
@@ -360,6 +361,7 @@ python scripts/summarize_manual_review_results.py `
 检查内容：
 
 - `status=complete` 表示已达到 `--min-reviewed-cases` 和 `--min-reviewed-ratio`。
+- `status=invalid_labels` 表示存在拼错或未归一化的人工标签，不能作为验收证据。
 - `critical_error_count` 和 `critical_error_ratio_reviewed` 用于定位误拒绝、漏拒绝、明显方向错误和近景大框误导案例。
 - 当前未人工回填时允许为 `pending`，但不能把它解释为已经完成了人工可信度验证。
 

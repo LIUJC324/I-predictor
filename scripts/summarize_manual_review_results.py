@@ -20,6 +20,18 @@ CRITICAL_ERROR_LABELS = {
     "unsafe_prediction",
 }
 
+ALLOWED_MANUAL_LABELS = {
+    "correct",
+    "acceptable",
+    "minor_drift",
+    "wrong_direction",
+    "large_drift",
+    "false_positive_track",
+    "bad_no_predict",
+    "unsafe_prediction",
+    "unclear",
+}
+
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
@@ -62,6 +74,7 @@ def summarize_review_rows(
     reason_counts: Dict[str, int] = {}
     status_counts: Dict[str, int] = {}
     session_counts: Dict[str, int] = {}
+    invalid_label_counts: Dict[str, int] = {}
     reviewed_cases = 0
     critical_error_count = 0
 
@@ -73,13 +86,18 @@ def summarize_review_rows(
             continue
         reviewed_cases += 1
         label = _clean(row.get("manual_label")) or "missing_label"
+        if label not in ALLOWED_MANUAL_LABELS:
+            _count(invalid_label_counts, label)
         _count(label_counts, label)
         if label in CRITICAL_ERROR_LABELS:
             critical_error_count += 1
 
     num_cases = len(rows_list)
     reviewed_ratio = 0.0 if num_cases == 0 else reviewed_cases / num_cases
-    if reviewed_cases >= int(min_reviewed_cases) and reviewed_ratio >= float(min_reviewed_ratio):
+    invalid_label_count = sum(invalid_label_counts.values())
+    if invalid_label_count > 0:
+        status = "invalid_labels"
+    elif reviewed_cases >= int(min_reviewed_cases) and reviewed_ratio >= float(min_reviewed_ratio):
         status = "complete"
     elif reviewed_cases > 0:
         status = "partial"
@@ -95,6 +113,9 @@ def summarize_review_rows(
         "min_reviewed_cases": int(min_reviewed_cases),
         "min_reviewed_ratio": float(min_reviewed_ratio),
         "label_counts": dict(sorted(label_counts.items())),
+        "allowed_manual_labels": sorted(ALLOWED_MANUAL_LABELS),
+        "invalid_label_counts": dict(sorted(invalid_label_counts.items())),
+        "invalid_label_count": invalid_label_count,
         "reason_counts": dict(sorted(reason_counts.items())),
         "prediction_status_counts": dict(sorted(status_counts.items())),
         "session_counts": dict(sorted(session_counts.items())),
@@ -113,6 +134,11 @@ def render_markdown(summary: Dict[str, Any]) -> str:
         f"- reviewed_ratio: `{float(summary.get('reviewed_ratio', 0.0)):.4f}`",
         f"- critical_error_count: `{summary.get('critical_error_count', 0)}`",
         f"- critical_error_ratio_reviewed: `{float(summary.get('critical_error_ratio_reviewed', 0.0)):.4f}`",
+        f"- invalid_label_count: `{summary.get('invalid_label_count', 0)}`",
+        "",
+        "## Allowed Manual Labels",
+        "",
+        ", ".join(f"`{label}`" for label in summary.get("allowed_manual_labels", [])),
         "",
         "## Manual Labels",
         "",

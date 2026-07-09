@@ -85,6 +85,7 @@ class AcceptanceReportTest(unittest.TestCase):
                         "reviewed_cases": 10,
                         "reviewed_ratio": 0.8333,
                         "critical_error_count": 2,
+                        "invalid_label_count": 0,
                     }
                 ),
                 encoding="utf-8",
@@ -101,6 +102,7 @@ class AcceptanceReportTest(unittest.TestCase):
         self.assertEqual(report["checks"]["manual_review_packet"]["num_cases"], 12)
         self.assertEqual(report["checks"]["manual_review_results"]["status"], "pass")
         self.assertEqual(report["checks"]["manual_review_results"]["reviewed_cases"], 10)
+        self.assertEqual(report["checks"]["manual_review_results"]["invalid_label_count"], 0)
         self.assertTrue(any("公开视频伪标签" in item for item in report["risks"]))
 
     def test_markdown_contains_acceptance_sections(self) -> None:

@@ -124,8 +124,11 @@ class ManualReviewExportTest(unittest.TestCase):
 
         self.assertEqual(summary["num_cases"], 1)
         self.assertEqual(payload["cases"][0]["manual_label"], "")
+        self.assertIn("allowed_manual_labels", payload["summary"])
+        self.assertIn("correct", payload["summary"]["allowed_manual_labels"])
         self.assertIn("review_status", csv_text)
         self.assertIn("# 人工核验样本清单", md_text)
+        self.assertIn("correct", md_text)
 
     def test_reason_cap_keeps_review_packet_from_becoming_only_no_predict(self) -> None:
         module = load_review_module()

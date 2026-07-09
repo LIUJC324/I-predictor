@@ -12,6 +12,18 @@ from typing import Any, Dict, Iterable, List
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
+ALLOWED_MANUAL_LABELS = [
+    "correct",
+    "acceptable",
+    "minor_drift",
+    "wrong_direction",
+    "large_drift",
+    "false_positive_track",
+    "bad_no_predict",
+    "unsafe_prediction",
+    "unclear",
+]
+
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
@@ -270,6 +282,7 @@ def write_review_outputs(
         "num_cases": len(cases),
         "status_counts": {},
         "reason_counts": {},
+        "allowed_manual_labels": ALLOWED_MANUAL_LABELS,
     }
     for case in cases:
         status = str(case.get("prediction_status", "unknown"))
@@ -321,6 +334,10 @@ def write_review_outputs(
         f"- 生成时间: `{generated_at}`",
         f"- 样本数: `{len(cases)}`",
         f"- 来源: `{', '.join(source_files)}`",
+        "",
+        "## 允许的 manual_label",
+        "",
+        ", ".join(f"`{label}`" for label in ALLOWED_MANUAL_LABELS),
         "",
         "| case_id | session | frame | track | class | status | reason | risk | manual_label | notes |",
         "|---|---|---:|---:|---|---|---|---:|---|---|",

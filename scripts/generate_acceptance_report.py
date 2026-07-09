@@ -155,6 +155,7 @@ def summarize_manual_review_results(root: Path) -> Dict[str, Any]:
     num_cases = int(payload.get("num_cases", 0))
     reviewed_ratio = float(payload.get("reviewed_ratio", 0.0))
     critical_errors = int(payload.get("critical_error_count", 0))
+    invalid_labels = int(payload.get("invalid_label_count", 0))
     return {
         "status": "pass" if review_status == "complete" else "warning",
         "source": _source(path, root),
@@ -163,7 +164,8 @@ def summarize_manual_review_results(root: Path) -> Dict[str, Any]:
         "num_cases": num_cases,
         "reviewed_ratio": reviewed_ratio,
         "critical_error_count": critical_errors,
-        "summary": f"{reviewed_cases}/{num_cases} reviewed, status={review_status}",
+        "invalid_label_count": invalid_labels,
+        "summary": f"{reviewed_cases}/{num_cases} reviewed, status={review_status}, invalid_labels={invalid_labels}",
     }
 
 
