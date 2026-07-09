@@ -128,6 +128,23 @@ def summarize_tracker_tuning(root: Path) -> Dict[str, Any]:
     }
 
 
+def summarize_manual_review_packet(root: Path) -> Dict[str, Any]:
+    path = root / "outputs" / "diagnostics" / "manual_review_cases.json"
+    payload = _load_json(path)
+    if payload is None:
+        return {"status": "missing", "source": _source(path, root), "summary": "未找到 manual review cases"}
+    summary = dict(payload.get("summary") or {})
+    num_cases = int(summary.get("num_cases", len(payload.get("cases") or [])))
+    status_counts = dict(summary.get("status_counts") or {})
+    return {
+        "status": "pass" if num_cases > 0 else "warning",
+        "source": _source(path, root),
+        "num_cases": num_cases,
+        "status_counts": status_counts,
+        "summary": f"{num_cases} manual-review cases",
+    }
+
+
 def summarize_checkpoint(root: Path) -> Dict[str, Any]:
     path = root / "outputs" / "train_runs" / "run_20260624_010107" / "best.pt"
     return {
@@ -161,6 +178,7 @@ def build_acceptance_report(root: Path = PROJECT_ROOT) -> Dict[str, Any]:
         "baseline_comparison": summarize_baseline(root),
         "public_video_v2_split": summarize_public_v2_split(root),
         "tracker_tuning": summarize_tracker_tuning(root),
+        "manual_review_packet": summarize_manual_review_packet(root),
         "target_checkpoint": summarize_checkpoint(root),
         "docs": summarize_docs(root),
     }
@@ -172,7 +190,8 @@ def build_acceptance_report(root: Path = PROJECT_ROOT) -> Dict[str, Any]:
         "拥挤横穿场景仍存在短轨迹和 ID switch 风险，当前默认 tracker 保持保守配置。",
     ]
     next_actions = [
-        "优先补充小规模人工核验集或标准数据集离线对照。",
+        "完成人工核验清单复核并回填 manual_label / review_notes。",
+        "继续补充小规模人工核验集或标准数据集离线对照。",
         "引入可选 ByteTrack/SORT 类 tracker 作为 public-v2 A/B 对照。",
         "在 tracker 稳定后再做 public-v2 session split 短轮微调。",
     ]

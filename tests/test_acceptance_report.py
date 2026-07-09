@@ -73,6 +73,10 @@ class AcceptanceReportTest(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
+            (root / "outputs" / "diagnostics" / "manual_review_cases.json").write_text(
+                json.dumps({"summary": {"num_cases": 12, "status_counts": {"ok": 8, "history_too_short": 4}}}),
+                encoding="utf-8",
+            )
 
             report = module.build_acceptance_report(root)
 
@@ -81,6 +85,8 @@ class AcceptanceReportTest(unittest.TestCase):
         self.assertGreater(report["checks"]["baseline_comparison"]["fde_improvement_pct"], 0)
         self.assertEqual(report["checks"]["public_video_v2_split"]["status"], "pass")
         self.assertEqual(report["checks"]["tracker_tuning"]["selected_label"], "simple_iou_baseline")
+        self.assertEqual(report["checks"]["manual_review_packet"]["status"], "pass")
+        self.assertEqual(report["checks"]["manual_review_packet"]["num_cases"], 12)
         self.assertTrue(any("公开视频伪标签" in item for item in report["risks"]))
 
     def test_markdown_contains_acceptance_sections(self) -> None:

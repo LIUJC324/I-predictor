@@ -22,6 +22,7 @@
 16. 新增 `scripts/eval_scene_slices.py`，可按类别、session、公开视频场景标签和质量切片输出 ADE/FDE 与常速度 baseline 对比。
 17. 新增 `scripts/tune_tracker_lifecycle.py`，可在 public-v2 既有 `frames.jsonl` 上比较固定 tracker lifecycle 候选，并记录 serving `prediction_status_counts`。
 18. 新增 `scripts/generate_acceptance_report.py`，可从已有 health check、baseline、public-v2 split、tracker tuning、checkpoint 和文档产物生成验收就绪报告。
+19. 新增 `scripts/export_manual_review_cases.py`，可从预测 JSONL 中导出结构化人工核验样本清单，覆盖 no-predict、高风险 ok 预测和不同 session。
 
 ## 当前可复现结果
 
@@ -54,6 +55,7 @@
 - Gated center fallback tuning: `simple_iou_center_120_gated_strict` 可让拥挤横穿 `history_too_short` 下降约 `7.72%`，且 velocity jump 不恶化；`simple_iou_center_180_gated_strict` 下降约 `9.49%`，velocity jump 也不恶化。但两者 ID switch proxy 分别恶化约 `25.43%`、`27.84%`，仍不满足固定验收规则。
 - Motion-consistent fallback tuning: `simple_iou_center_120_motion_consistent` 将 ID switch proxy 恶化降至约 `16.49%`，`simple_iou_center_180_motion_consistent` 降至约 `19.59%`，但拥挤横穿 `history_too_short` 仅下降约 `3.23%`、`3.47%`，仍不满足固定验收规则。
 - Serving 回归: 已在 `mixkit_4401_crosswalk_crowd`、`mixkit_4442_times_square_sunny`、`mixkit_2026_dark_tunnel` 上确认 `prediction_status_counts`、`ok_ratio/no_predict_ratio`、`coordinate_frame` 和 `quality_diagnostics.association_*` 字段稳定输出；带 gated fallback 的 crosswalk 回归也已跑通。
+- Manual review packet: 已从 `mixkit_4401_crosswalk_crowd`、`mixkit_4442_times_square_sunny`、`mixkit_2026_dark_tunnel` 的预测 JSONL 导出 60 个核验样本；其中 `prediction_status` 为 `high_uncertainty` 的 20 个、`ok` 的 40 个，后续需要人工回填标签和备注。
 - Unit tests: 新增 `tests/`，覆盖 tracker fallback 速度/尺度门控和 `health_check` 测试发现；`health_check --profile core` 现在包含编译、unit tests 和 smoke 三项检查。
 
 ## 当前可展示内容
@@ -67,13 +69,14 @@
 - `python scripts/build_public_video_pack.py --config configs/public_video_v2.yaml --dry-run`：检查下一版公开视频包构建命令。
 - `python scripts/eval_scene_slices.py --config <config> --checkpoint <best.pt> --pack-config configs/public_video_v2.yaml --device auto`：分场景指标回归。
 - `python scripts/predict_from_frames.py --frames <frames.jsonl> --checkpoint <best.pt> --output <predictions.jsonl>`：统一推理输出。
+- `python scripts/export_manual_review_cases.py --predictions <predictions.jsonl> --limit 60 --per-session-limit 20 --per-reason-limit 20`：导出人工核验样本清单。
 - `python scripts/render_diagnostic_ab_videos.py --config configs/diagnostic_set.yaml`：生成三段 A/B 效果视频。
 - `outputs/effect_videos/diagnostic_ab/`：当前展示视频输出目录。
 
 ## 当前主要问题
 
 1. `SimpleTrackManager` 仍是轻量 IoU tracker，拥挤、遮挡、近景大框下容易出现 ID 抖动。
-2. 公开视频伪标签不等于人工真值，只适合展示、回归和相对对比。
+2. 公开视频伪标签不等于人工真值，只适合展示、回归和相对对比；当前已提供人工核验清单导出，但人工标签尚未回填。
 3. 像素域轨迹没有相机标定，不应解释为真实世界米制轨迹。
 4. 夜间和拥挤场景仍存在短轨迹比例高的问题，当前诊断视频约有一半 track 属于短轨迹。
 5. 当前服务接口已可离线推理，但还需要更多真实验证数据和更严格的场景分层指标。
@@ -82,6 +85,7 @@
 
 1. 保留 `simple_iou` 默认值，不采用当前 lifecycle、center fallback 或 gated center fallback 候选参数。
 2. 针对拥挤横穿场景的下一轮 tracker 改进应优先加入身份一致性约束、遮挡状态建模或外部 ByteTrack/SORT 类 tracker，而不是继续单独放宽中心距离。
-3. 用 `configs/target_domain_finetune_public_v2_session_split.yaml` 做短轮目标域微调，和历史随机划分指标分开记录。
-4. 将 `max_mean_uncertainty≈43.22` 作为 public-v2 no-predict 初始候选阈值，在拥挤、白天和低光视频上继续验证误拒绝比例。
-5. 在数据和 tracker 稳定后，再考虑轻量邻居上下文或多假设输出头。
+3. 先完成 `outputs/diagnostics/manual_review_cases.csv` 的人工回填，形成小规模人工核验结果。
+4. 用 `configs/target_domain_finetune_public_v2_session_split.yaml` 做短轮目标域微调，和历史随机划分指标分开记录。
+5. 将 `max_mean_uncertainty≈43.22` 作为 public-v2 no-predict 初始候选阈值，在拥挤、白天和低光视频上继续验证误拒绝比例。
+6. 在数据和 tracker 稳定后，再考虑轻量邻居上下文或多假设输出头。

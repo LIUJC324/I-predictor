@@ -36,7 +36,7 @@ py -3.11 scripts/generate_acceptance_report.py
 - `outputs/diagnostics/acceptance_report.json`
 - `outputs/diagnostics/acceptance_report.md`
 
-报告状态为 `ready_with_warnings` 表示工程闭环和关键指标证据齐全，但仍保留公开视频伪标签、未标定像素坐标和拥挤 tracker 风险；这不是生产安全验收通过。
+报告状态为 `ready_with_warnings` 表示工程闭环和关键指标证据齐全，但仍保留公开视频伪标签、未标定像素坐标和拥挤 tracker 风险；这不是生产安全验收通过。若已导出人工核验清单，报告会额外检查 `outputs/diagnostics/manual_review_cases.json`。
 
 ## 2. 基础链路烟测
 
@@ -321,7 +321,31 @@ python scripts/eval_scene_slices.py `
 
 重点检查 `scene:night`、`scene:crowded`、`scene:pedestrian`、`quality:large_bbox`、`quality:low_confidence` 等切片是否仍优于常速度 baseline。
 
-## 13. 人工检查清单
+## 14. 人工核验样本清单
+
+从 serving 预测 JSONL 中抽取高风险和多样化样本，供组员人工复核：
+
+```powershell
+python scripts/export_manual_review_cases.py `
+  --predictions outputs/diagnostics/public_video_v2_4401_predictions.jsonl outputs/diagnostics/public_video_v2_4442_predictions.jsonl outputs/diagnostics/public_video_v2_2026_predictions.jsonl `
+  --limit 60 `
+  --per-session-limit 20 `
+  --per-reason-limit 20
+```
+
+输出：
+
+- `outputs/diagnostics/manual_review_cases.json`
+- `outputs/diagnostics/manual_review_cases.csv`
+- `outputs/diagnostics/manual_review_cases.md`
+
+检查内容：
+
+- 清单应同时包含 no-predict 类样本和 `ok` 预测样本。
+- `reason_counts` 不应被单一原因完全占满；必要时调小 `--per-reason-limit`。
+- 人工复核后回填 `manual_label`、`reviewer` 和 `review_notes`，再汇总误拒绝、漏拒绝、明显方向错误和近景大框误导案例。
+
+## 15. 展示视频人工检查清单
 
 每次展示前至少检查：
 
@@ -331,7 +355,7 @@ python scripts/eval_scene_slices.py `
 4. target-domain 绿色轨迹是否整体比 KITTI 橙色轨迹更贴近伪标签趋势。
 5. `baseline_comparison.md` 与展示 checkpoint 路径一致。
 
-## 14. 不要误读的内容
+## 16. 不要误读的内容
 
 - 公开视频伪标签不是人工真值，不能作为安全指标。
 - 像素轨迹不是世界坐标，不能直接作为车辆控制轨迹。
