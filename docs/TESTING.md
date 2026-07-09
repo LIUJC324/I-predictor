@@ -339,9 +339,21 @@ python scripts/export_manual_review_cases.py `
 - `outputs/diagnostics/manual_review_cases.csv`
 - `outputs/diagnostics/manual_review_cases.md`
 
+生成可视化核验 HTML：
+
+```powershell
+python scripts/render_manual_review_sheet.py `
+  --cases-json outputs/diagnostics/manual_review_cases.json
+```
+
+输出：
+
+- `outputs/diagnostics/manual_review_sheet.html`
+
 检查内容：
 
 - 清单应同时包含 no-predict 类样本和 `ok` 预测样本。
+- HTML 中蓝色为历史轨迹，红色为模型预测轨迹；无 `future_points` 的 no-predict 样本只显示历史轨迹。
 - `reason_counts` 不应被单一原因完全占满；必要时调小 `--per-reason-limit`。
 - 人工复核后回填 `manual_label`、`review_status`、`reviewer` 和 `review_notes`。
 - `manual_label` 只能使用：`correct`、`acceptable`、`minor_drift`、`wrong_direction`、`large_drift`、`false_positive_track`、`bad_no_predict`、`unsafe_prediction`、`unclear`。

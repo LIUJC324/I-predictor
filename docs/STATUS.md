@@ -23,7 +23,8 @@
 17. 新增 `scripts/tune_tracker_lifecycle.py`，可在 public-v2 既有 `frames.jsonl` 上比较固定 tracker lifecycle 候选，并记录 serving `prediction_status_counts`。
 18. 新增 `scripts/generate_acceptance_report.py`，可从已有 health check、baseline、public-v2 split、tracker tuning、checkpoint 和文档产物生成验收就绪报告。
 19. 新增 `scripts/export_manual_review_cases.py`，可从预测 JSONL 中导出结构化人工核验样本清单，覆盖 no-predict、高风险 ok 预测和不同 session。
-20. 新增 `scripts/summarize_manual_review_results.py`，可在组员回填人工标签后汇总 reviewed ratio、标签分布、非法标签数和 critical error 比例。
+20. 新增 `scripts/render_manual_review_sheet.py`，可将人工核验样本渲染为自包含 HTML，显示历史/预测轨迹和 source video 时间点链接。
+21. 新增 `scripts/summarize_manual_review_results.py`，可在组员回填人工标签后汇总 reviewed ratio、标签分布、非法标签数和 critical error 比例。
 
 ## 当前可复现结果
 
@@ -57,6 +58,7 @@
 - Motion-consistent fallback tuning: `simple_iou_center_120_motion_consistent` 将 ID switch proxy 恶化降至约 `16.49%`，`simple_iou_center_180_motion_consistent` 降至约 `19.59%`，但拥挤横穿 `history_too_short` 仅下降约 `3.23%`、`3.47%`，仍不满足固定验收规则。
 - Serving 回归: 已在 `mixkit_4401_crosswalk_crowd`、`mixkit_4442_times_square_sunny`、`mixkit_2026_dark_tunnel` 上确认 `prediction_status_counts`、`ok_ratio/no_predict_ratio`、`coordinate_frame` 和 `quality_diagnostics.association_*` 字段稳定输出；带 gated fallback 的 crosswalk 回归也已跑通。
 - Manual review packet: 已从 `mixkit_4401_crosswalk_crowd`、`mixkit_4442_times_square_sunny`、`mixkit_2026_dark_tunnel` 的预测 JSONL 导出 60 个核验样本；其中 `prediction_status` 为 `high_uncertainty` 的 20 个、`ok` 的 40 个，后续需要人工回填标签和备注。
+- Manual review sheet: 已生成 `outputs/diagnostics/manual_review_sheet.html`，可离线查看 60 个核验样本的历史轨迹和预测轨迹。
 - Manual review summary: 当前 `outputs/diagnostics/manual_review_summary.json` 为 `pending`，`reviewed_cases=0/60`、`invalid_label_count=0`；脚本链路已具备，等待人工回填后生成可信度统计。
 - Unit tests: 新增 `tests/`，覆盖 tracker fallback 速度/尺度门控和 `health_check` 测试发现；`health_check --profile core` 现在包含编译、unit tests 和 smoke 三项检查。
 
@@ -72,6 +74,7 @@
 - `python scripts/eval_scene_slices.py --config <config> --checkpoint <best.pt> --pack-config configs/public_video_v2.yaml --device auto`：分场景指标回归。
 - `python scripts/predict_from_frames.py --frames <frames.jsonl> --checkpoint <best.pt> --output <predictions.jsonl>`：统一推理输出。
 - `python scripts/export_manual_review_cases.py --predictions <predictions.jsonl> --limit 60 --per-session-limit 20 --per-reason-limit 20`：导出人工核验样本清单。
+- `python scripts/render_manual_review_sheet.py --cases-json outputs/diagnostics/manual_review_cases.json`：生成 HTML 可视化核验清单。
 - `python scripts/summarize_manual_review_results.py --review-csv outputs/diagnostics/manual_review_cases.csv`：汇总人工核验结果。
 - `python scripts/render_diagnostic_ab_videos.py --config configs/diagnostic_set.yaml`：生成三段 A/B 效果视频。
 - `outputs/effect_videos/diagnostic_ab/`：当前展示视频输出目录。

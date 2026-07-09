@@ -90,6 +90,10 @@ class AcceptanceReportTest(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
+            (root / "outputs" / "diagnostics" / "manual_review_sheet.html").write_text(
+                "<!doctype html><title>人工核验可视化清单</title>",
+                encoding="utf-8",
+            )
 
             report = module.build_acceptance_report(root)
 
@@ -103,6 +107,7 @@ class AcceptanceReportTest(unittest.TestCase):
         self.assertEqual(report["checks"]["manual_review_results"]["status"], "pass")
         self.assertEqual(report["checks"]["manual_review_results"]["reviewed_cases"], 10)
         self.assertEqual(report["checks"]["manual_review_results"]["invalid_label_count"], 0)
+        self.assertEqual(report["checks"]["manual_review_sheet"]["status"], "pass")
         self.assertTrue(any("公开视频伪标签" in item for item in report["risks"]))
 
     def test_markdown_contains_acceptance_sections(self) -> None:

@@ -103,6 +103,16 @@ python scripts/export_manual_review_cases.py `
 - `outputs/diagnostics/manual_review_cases.csv`
 - `outputs/diagnostics/manual_review_cases.md`
 
+生成可视化核验 HTML：
+
+```powershell
+python scripts/render_manual_review_sheet.py `
+  --cases-json outputs/diagnostics/manual_review_cases.json
+```
+
+输出：
+- `outputs/diagnostics/manual_review_sheet.html`
+
 人工回填 `manual_review_cases.csv` 后汇总结果：
 
 ```powershell
@@ -250,4 +260,5 @@ python scripts/split_motion_samples.py `
 - 当前默认 tracker 仍保持 `simple_iou`；`sort_like` 与 center fallback 只作为 A/B 或下一轮伪标签生成候选。
 - serving 输出的 `quality_diagnostics` 已包含 `association_score`、`association_center_fallback`、`association_center_speed`、`association_scale_ratio` 和 `association_velocity_cosine`，可用于判断轨迹是否由 fallback 续接以及续接是否可信。
 - `export_manual_review_cases.py` 可从预测 JSONL 中按风险和场景多样性抽取人工核验样本，缓解公开视频伪标签缺少人工真值的问题；当前本地清单为 60 个样本。
+- `render_manual_review_sheet.py` 可把核验样本渲染成自包含 HTML，小图中蓝色为历史轨迹、红色为预测轨迹，并提供可选 source video 时间点链接，便于人工判断。
 - `summarize_manual_review_results.py` 可汇总组员回填后的 `manual_label`、`review_status` 和 `review_notes`，输出 reviewed ratio、标签分布、非法标签数和 critical error 比例；当前本地结果仍是 `pending`，因为 60 个样本尚未人工回填。

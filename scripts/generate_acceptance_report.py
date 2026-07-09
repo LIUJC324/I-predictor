@@ -169,6 +169,20 @@ def summarize_manual_review_results(root: Path) -> Dict[str, Any]:
     }
 
 
+def summarize_manual_review_sheet(root: Path) -> Dict[str, Any]:
+    path = root / "outputs" / "diagnostics" / "manual_review_sheet.html"
+    if not path.is_file():
+        return {"status": "warning", "source": _source(path, root), "summary": "人工核验可视化清单尚未生成"}
+    text = path.read_text(encoding="utf-8", errors="ignore")
+    has_title = "人工核验可视化清单" in text
+    return {
+        "status": "pass" if has_title else "warning",
+        "source": _source(path, root),
+        "bytes": path.stat().st_size,
+        "summary": "manual review HTML sheet ready" if has_title else "manual review HTML sheet missing expected title",
+    }
+
+
 def summarize_checkpoint(root: Path) -> Dict[str, Any]:
     path = root / "outputs" / "train_runs" / "run_20260624_010107" / "best.pt"
     return {
@@ -204,6 +218,7 @@ def build_acceptance_report(root: Path = PROJECT_ROOT) -> Dict[str, Any]:
         "tracker_tuning": summarize_tracker_tuning(root),
         "manual_review_packet": summarize_manual_review_packet(root),
         "manual_review_results": summarize_manual_review_results(root),
+        "manual_review_sheet": summarize_manual_review_sheet(root),
         "target_checkpoint": summarize_checkpoint(root),
         "docs": summarize_docs(root),
     }
@@ -215,7 +230,7 @@ def build_acceptance_report(root: Path = PROJECT_ROOT) -> Dict[str, Any]:
         "拥挤横穿场景仍存在短轨迹和 ID switch 风险，当前默认 tracker 保持保守配置。",
     ]
     next_actions = [
-        "完成人工核验清单复核，运行 summarize_manual_review_results.py 生成结果汇总。",
+        "打开 manual_review_sheet.html 辅助核验，回填 manual_review_cases.csv 后运行 summarize_manual_review_results.py。",
         "根据人工核验中的 critical error 分布修正 no-predict 阈值或 tracker 策略。",
         "引入可选 ByteTrack/SORT 类 tracker 作为 public-v2 A/B 对照。",
         "在 tracker 稳定后再做 public-v2 session split 短轮微调。",
