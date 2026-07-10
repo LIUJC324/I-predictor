@@ -62,7 +62,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max-frames", type=int, default=450, help="Max frames to scan from video.")
     p.add_argument("--history", type=int, default=8, help="History length for generated motion samples.")
     p.add_argument("--future", type=int, default=5, help="Future length for generated motion samples.")
-    p.add_argument("--tracker-type", choices=("simple_iou", "sort_like"), default="simple_iou", help="Tracker backend for sample generation.")
+    p.add_argument("--tracker-type", choices=("simple_iou", "sort_like", "byte_track"), default="simple_iou", help="Tracker backend for sample generation.")
     p.add_argument("--tracker-iou-threshold", type=float, default=0.3, help="Simple tracker IoU threshold.")
     p.add_argument("--max-missed-frames", type=int, default=6, help="Simple tracker max missed frames.")
     p.add_argument("--sort-second-stage-iou", type=float, default=0.15, help="Low-confidence second-stage IoU for sort_like tracker.")

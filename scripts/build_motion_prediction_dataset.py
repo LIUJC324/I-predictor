@@ -27,9 +27,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--iou-threshold", type=float, default=0.3, help="Association IoU threshold.")
     parser.add_argument(
         "--tracker-type",
-        choices=("simple_iou", "sort_like"),
+        choices=("simple_iou", "sort_like", "byte_track"),
         default="simple_iou",
-        help="Tracking backend. simple_iou preserves the original behavior; sort_like adds prediction-aided matching.",
+        help=(
+            "Tracking backend: simple_iou preserves the historical baseline, "
+            "sort_like adds prediction-aided matching, and byte_track adds "
+            "class-aware ByteTrack association."
+        ),
     )
     parser.add_argument("--max-missed-frames", type=int, default=6, help="Track timeout in frames.")
     parser.add_argument("--sort-second-stage-iou", type=float, default=0.15, help="Low-confidence second-stage IoU for sort_like tracker.")
@@ -40,6 +44,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--center-fallback-max-speed", type=float, default=0.0, help="Max fallback center speed in px/s; <=0 disables.")
     parser.add_argument("--center-fallback-max-scale-ratio", type=float, default=0.0, help="Max fallback bbox width/height ratio change; <=0 disables.")
     parser.add_argument("--center-fallback-min-velocity-cosine", type=float, default=-1.0, help="Minimum cosine between previous and fallback velocity; <-1 disables.")
+    parser.add_argument("--byte-track-frame-rate", type=int, default=30)
+    parser.add_argument("--byte-track-high-threshold", type=float, default=0.25)
+    parser.add_argument("--byte-track-low-threshold", type=float, default=0.10)
+    parser.add_argument("--byte-track-new-track-threshold", type=float, default=0.25)
+    parser.add_argument("--byte-track-buffer", type=int, default=30)
+    parser.add_argument("--byte-track-match-threshold", type=float, default=0.80)
+    parser.add_argument("--byte-track-fuse-score", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--min-track-age", type=int, default=1, help="Drop samples whose last history point is younger than this track age.")
     parser.add_argument(
         "--max-velocity-delta-norm",
@@ -162,6 +173,13 @@ def build_samples(
     center_fallback_max_speed: float = 0.0,
     center_fallback_max_scale_ratio: float = 0.0,
     center_fallback_min_velocity_cosine: float = -1.0,
+    byte_track_frame_rate: int = 30,
+    byte_track_high_threshold: float = 0.25,
+    byte_track_low_threshold: float = 0.10,
+    byte_track_new_track_threshold: float = 0.25,
+    byte_track_buffer: int = 30,
+    byte_track_match_threshold: float = 0.80,
+    byte_track_fuse_score: bool = True,
     min_track_age: int = 1,
     max_bbox_area_ratio: float = 1.0,
     max_velocity_delta_norm: float = 0.0,
@@ -181,6 +199,13 @@ def build_samples(
             center_fallback_max_speed=center_fallback_max_speed,
             center_fallback_max_scale_ratio=center_fallback_max_scale_ratio,
             center_fallback_min_velocity_cosine=center_fallback_min_velocity_cosine,
+            byte_track_frame_rate=byte_track_frame_rate,
+            byte_track_high_threshold=byte_track_high_threshold,
+            byte_track_low_threshold=byte_track_low_threshold,
+            byte_track_new_track_threshold=byte_track_new_track_threshold,
+            byte_track_buffer=byte_track_buffer,
+            byte_track_match_threshold=byte_track_match_threshold,
+            byte_track_fuse_score=byte_track_fuse_score,
         )
         history_by_track: Dict[int, List[TrackObservation]] = defaultdict(list)
         for frame in frames:
@@ -234,6 +259,13 @@ def main() -> None:
         center_fallback_max_speed=args.center_fallback_max_speed,
         center_fallback_max_scale_ratio=args.center_fallback_max_scale_ratio,
         center_fallback_min_velocity_cosine=args.center_fallback_min_velocity_cosine,
+        byte_track_frame_rate=args.byte_track_frame_rate,
+        byte_track_high_threshold=args.byte_track_high_threshold,
+        byte_track_low_threshold=args.byte_track_low_threshold,
+        byte_track_new_track_threshold=args.byte_track_new_track_threshold,
+        byte_track_buffer=args.byte_track_buffer,
+        byte_track_match_threshold=args.byte_track_match_threshold,
+        byte_track_fuse_score=args.byte_track_fuse_score,
         min_track_age=args.min_track_age,
         max_bbox_area_ratio=args.max_bbox_area_ratio,
         max_velocity_delta_norm=args.max_velocity_delta_norm,
@@ -255,6 +287,13 @@ def main() -> None:
                 "center_fallback_max_speed": args.center_fallback_max_speed,
                 "center_fallback_max_scale_ratio": args.center_fallback_max_scale_ratio,
                 "center_fallback_min_velocity_cosine": args.center_fallback_min_velocity_cosine,
+                "byte_track_frame_rate": args.byte_track_frame_rate,
+                "byte_track_high_threshold": args.byte_track_high_threshold,
+                "byte_track_low_threshold": args.byte_track_low_threshold,
+                "byte_track_new_track_threshold": args.byte_track_new_track_threshold,
+                "byte_track_buffer": args.byte_track_buffer,
+                "byte_track_match_threshold": args.byte_track_match_threshold,
+                "byte_track_fuse_score": args.byte_track_fuse_score,
             },
             ensure_ascii=False,
         )

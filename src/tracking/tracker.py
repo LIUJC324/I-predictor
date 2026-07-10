@@ -597,7 +597,7 @@ class SortLikeTrackManager(SimpleTrackManager):
         return observation
 
 
-TrackerType = Literal["simple_iou", "sort_like"]
+TrackerType = Literal["simple_iou", "sort_like", "byte_track"]
 
 
 def normalize_tracker_type(tracker_type: str | None) -> TrackerType:
@@ -606,7 +606,9 @@ def normalize_tracker_type(tracker_type: str | None) -> TrackerType:
         return "simple_iou"
     if normalized in {"sort", "sort_like", "sortlike"}:
         return "sort_like"
-    raise ValueError("tracker_type must be one of: simple_iou, sort_like")
+    if normalized in {"byte", "byte_track", "bytetrack"}:
+        return "byte_track"
+    raise ValueError("tracker_type must be one of: simple_iou, sort_like, byte_track")
 
 
 def build_track_manager(
@@ -623,6 +625,13 @@ def build_track_manager(
     center_fallback_max_speed: float = 0.0,
     center_fallback_max_scale_ratio: float = 0.0,
     center_fallback_min_velocity_cosine: float = -1.0,
+    byte_track_frame_rate: int = 30,
+    byte_track_high_threshold: float = 0.25,
+    byte_track_low_threshold: float = 0.10,
+    byte_track_new_track_threshold: float = 0.25,
+    byte_track_buffer: int = 30,
+    byte_track_match_threshold: float = 0.80,
+    byte_track_fuse_score: bool = True,
 ) -> SimpleTrackManager:
     normalized = normalize_tracker_type(tracker_type)
     if normalized == "simple_iou":
@@ -636,11 +645,24 @@ def build_track_manager(
             center_fallback_max_scale_ratio=center_fallback_max_scale_ratio,
             center_fallback_min_velocity_cosine=center_fallback_min_velocity_cosine,
         )
-    return SortLikeTrackManager(
-        iou_threshold=iou_threshold,
-        max_missed_frames=max_missed_frames,
+    if normalized == "sort_like":
+        return SortLikeTrackManager(
+            iou_threshold=iou_threshold,
+            max_missed_frames=max_missed_frames,
+            max_history=max_history,
+            second_stage_iou_threshold=second_stage_iou_threshold,
+            high_confidence_threshold=high_confidence_threshold,
+            max_center_distance=max_center_distance,
+        )
+    from src.tracking.byte_track import ByteTrackManager
+
+    return ByteTrackManager(
         max_history=max_history,
-        second_stage_iou_threshold=second_stage_iou_threshold,
-        high_confidence_threshold=high_confidence_threshold,
-        max_center_distance=max_center_distance,
+        frame_rate=byte_track_frame_rate,
+        track_high_threshold=byte_track_high_threshold,
+        track_low_threshold=byte_track_low_threshold,
+        new_track_threshold=byte_track_new_track_threshold,
+        track_buffer=byte_track_buffer,
+        match_threshold=byte_track_match_threshold,
+        fuse_score=byte_track_fuse_score,
     )

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare simple_iou and sort_like trackers on the fixed diagnostic frames."""
+"""Compare supported trackers on the fixed diagnostic frames."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from scripts.build_motion_prediction_dataset import (  # noqa: E402
 )
 
 
-TRACKERS = ("simple_iou", "sort_like")
+TRACKERS = ("simple_iou", "sort_like", "byte_track")
 
 
 def parse_args() -> argparse.Namespace:
@@ -139,8 +139,8 @@ def compare_one_tracker(
     }
 
 
-def _delta(sort_like: Dict[str, Any], simple: Dict[str, Any], key: str) -> float:
-    left = float((sort_like.get("track_diagnostics") or {}).get(key, 0.0))
+def _delta(candidate: Dict[str, Any], simple: Dict[str, Any], key: str) -> float:
+    left = float((candidate.get("track_diagnostics") or {}).get(key, 0.0))
     right = float((simple.get("track_diagnostics") or {}).get(key, 0.0))
     return left - right
 
@@ -149,6 +149,20 @@ def summarize_clip(clip_record: Dict[str, Any]) -> Dict[str, Any]:
     by_tracker = {item["tracker_type"]: item for item in clip_record.get("trackers", [])}
     simple = by_tracker.get("simple_iou", {})
     sort_like = by_tracker.get("sort_like", {})
+    comparisons = []
+    for tracker_type, candidate in by_tracker.items():
+        if tracker_type == "simple_iou":
+            continue
+        comparisons.append(
+            {
+                "tracker_type": tracker_type,
+                "sample_delta": int(candidate.get("num_samples", 0)) - int(simple.get("num_samples", 0)),
+                "track_delta": _delta(candidate, simple, "num_tracks"),
+                "short_track_ratio_delta": _delta(candidate, simple, "short_track_ratio"),
+                "velocity_jump_delta": _delta(candidate, simple, "velocity_jump_count"),
+                "id_switch_proxy_delta": _delta(candidate, simple, "id_switch_proxy_count"),
+            }
+        )
     return {
         "clip": clip_record.get("id"),
         "sample_delta": int(sort_like.get("num_samples", 0)) - int(simple.get("num_samples", 0)),
@@ -156,6 +170,7 @@ def summarize_clip(clip_record: Dict[str, Any]) -> Dict[str, Any]:
         "short_track_ratio_delta": _delta(sort_like, simple, "short_track_ratio"),
         "velocity_jump_delta": _delta(sort_like, simple, "velocity_jump_count"),
         "id_switch_proxy_delta": _delta(sort_like, simple, "id_switch_proxy_count"),
+        "comparisons": comparisons,
     }
 
 
@@ -164,33 +179,35 @@ def write_markdown(report: Dict[str, Any], path: Path) -> None:
         "# Tracker A/B 诊断",
         "",
         f"- 配置: `{report['config']}`",
-        "- 对比项: `simple_iou` vs `sort_like`",
+        "- 对比项: `simple_iou` vs `sort_like` vs `byte_track`",
         "- 说明: 本报告只使用既有 `frames.jsonl`，不重跑 YOLO，不改 checkpoint。",
         "",
         "## 汇总",
         "",
-        "| Clip | 样本变化 | Track 变化 | 短轨迹比例变化 | 速度跳变变化 | ID switch proxy 变化 | 建议 |",
-        "|---|---:|---:|---:|---:|---:|---|",
+        "| Clip | Tracker | 样本变化 | Track 变化 | 短轨迹比例变化 | 速度跳变变化 | ID switch proxy 变化 | 建议 |",
+        "|---|---|---:|---:|---:|---:|---:|---|",
     ]
     for item in report["summary"]:
-        advice = "继续保留 simple_iou"
-        if (
-            float(item["short_track_ratio_delta"]) <= 0
-            and float(item["velocity_jump_delta"]) <= 0
-            and float(item["id_switch_proxy_delta"]) <= 0
-        ):
-            advice = "sort_like 可进入下一轮伪标签验证"
-        lines.append(
-            "| {clip} | {sample_delta} | {track_delta:.0f} | {short_delta:.4f} | {jump_delta:.0f} | {switch_delta:.0f} | {advice} |".format(
-                clip=item["clip"],
-                sample_delta=item["sample_delta"],
-                track_delta=float(item["track_delta"]),
-                short_delta=float(item["short_track_ratio_delta"]),
-                jump_delta=float(item["velocity_jump_delta"]),
-                switch_delta=float(item["id_switch_proxy_delta"]),
-                advice=advice,
+        for comparison in item.get("comparisons", []):
+            advice = "继续保留 simple_iou"
+            if (
+                float(comparison["short_track_ratio_delta"]) <= 0
+                and float(comparison["velocity_jump_delta"]) <= 0
+                and float(comparison["id_switch_proxy_delta"]) <= 0
+            ):
+                advice = "可进入固定门禁复核"
+            lines.append(
+                "| {clip} | {tracker} | {sample_delta} | {track_delta:.0f} | {short_delta:.4f} | {jump_delta:.0f} | {switch_delta:.0f} | {advice} |".format(
+                    clip=item["clip"],
+                    tracker=comparison["tracker_type"],
+                    sample_delta=comparison["sample_delta"],
+                    track_delta=float(comparison["track_delta"]),
+                    short_delta=float(comparison["short_track_ratio_delta"]),
+                    jump_delta=float(comparison["velocity_jump_delta"]),
+                    switch_delta=float(comparison["id_switch_proxy_delta"]),
+                    advice=advice,
+                )
             )
-        )
     lines.extend(["", "## 明细", ""])
     for clip in report["clips"]:
         lines.append(f"### {clip['id']}")

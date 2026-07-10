@@ -121,6 +121,13 @@ def summarize_track_diagnostics(
     center_fallback_max_speed: float = 0.0,
     center_fallback_max_scale_ratio: float = 0.0,
     center_fallback_min_velocity_cosine: float = -1.0,
+    byte_track_frame_rate: int = 30,
+    byte_track_high_threshold: float = 0.25,
+    byte_track_low_threshold: float = 0.10,
+    byte_track_new_track_threshold: float = 0.25,
+    byte_track_buffer: int = 30,
+    byte_track_match_threshold: float = 0.80,
+    byte_track_fuse_score: bool = True,
 ) -> Dict[str, Any]:
     if not path.is_file():
         return {
@@ -144,6 +151,13 @@ def summarize_track_diagnostics(
         center_fallback_max_speed=center_fallback_max_speed,
         center_fallback_max_scale_ratio=center_fallback_max_scale_ratio,
         center_fallback_min_velocity_cosine=center_fallback_min_velocity_cosine,
+        byte_track_frame_rate=byte_track_frame_rate,
+        byte_track_high_threshold=byte_track_high_threshold,
+        byte_track_low_threshold=byte_track_low_threshold,
+        byte_track_new_track_threshold=byte_track_new_track_threshold,
+        byte_track_buffer=byte_track_buffer,
+        byte_track_match_threshold=byte_track_match_threshold,
+        byte_track_fuse_score=byte_track_fuse_score,
     )
     frames = load_frames(
         path,
@@ -194,6 +208,13 @@ def summarize_track_diagnostics(
         "center_fallback_max_speed": float(center_fallback_max_speed),
         "center_fallback_max_scale_ratio": float(center_fallback_max_scale_ratio),
         "center_fallback_min_velocity_cosine": float(center_fallback_min_velocity_cosine),
+        "byte_track_frame_rate": int(byte_track_frame_rate),
+        "byte_track_high_threshold": float(byte_track_high_threshold),
+        "byte_track_low_threshold": float(byte_track_low_threshold),
+        "byte_track_new_track_threshold": float(byte_track_new_track_threshold),
+        "byte_track_buffer": int(byte_track_buffer),
+        "byte_track_match_threshold": float(byte_track_match_threshold),
+        "byte_track_fuse_score": bool(byte_track_fuse_score),
         "min_confidence": float(min_confidence),
         "min_bbox_area_ratio": float(min_bbox_area_ratio),
         "max_bbox_area_ratio_filter": float(max_bbox_area_ratio_filter),

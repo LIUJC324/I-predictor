@@ -13,8 +13,8 @@ Run scripts from the repository root.
 - `build_diagnostic_set.py`: rebuild the fixed public-video diagnostic set.
 - `audit_prediction_artifacts.py`: check diagnostic artifacts, checkpoints, horizon, and coordinate-domain assumptions.
 - `run_baseline_comparison.py`: compare model metrics with constant-velocity baseline.
-- `run_tracker_ab.py`: compare `simple_iou` and `sort_like` on existing diagnostic `frames.jsonl`.
-- `tune_tracker_lifecycle.py`: compare fixed tracker lifecycle candidates on public-video frames and serving status counts.
+- `run_tracker_ab.py`: compare `simple_iou`, `sort_like`, and `byte_track` on existing diagnostic `frames.jsonl`.
+- `tune_tracker_lifecycle.py`: compare fixed tracker candidates and serving status counts; use repeated `--candidate` for incremental runs.
 - `eval_scene_slices.py`: report ADE/FDE by class, session, scene tag, and quality slice.
 - `render_diagnostic_ab_videos.py`: render history, constant velocity, KITTI checkpoint, and target-domain checkpoint into one A/B video.
 

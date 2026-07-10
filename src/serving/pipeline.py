@@ -37,6 +37,13 @@ class PredictionPipelineConfig:
     center_fallback_max_speed: float = 0.0
     center_fallback_max_scale_ratio: float = 0.0
     center_fallback_min_velocity_cosine: float = -1.0
+    byte_track_frame_rate: int = 30
+    byte_track_high_threshold: float = 0.25
+    byte_track_low_threshold: float = 0.10
+    byte_track_new_track_threshold: float = 0.25
+    byte_track_buffer: int = 30
+    byte_track_match_threshold: float = 0.80
+    byte_track_fuse_score: bool = True
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
@@ -79,6 +86,13 @@ class MotionPredictionPipeline:
             center_fallback_max_speed=config.center_fallback_max_speed,
             center_fallback_max_scale_ratio=config.center_fallback_max_scale_ratio,
             center_fallback_min_velocity_cosine=config.center_fallback_min_velocity_cosine,
+            byte_track_frame_rate=config.byte_track_frame_rate,
+            byte_track_high_threshold=config.byte_track_high_threshold,
+            byte_track_low_threshold=config.byte_track_low_threshold,
+            byte_track_new_track_threshold=config.byte_track_new_track_threshold,
+            byte_track_buffer=config.byte_track_buffer,
+            byte_track_match_threshold=config.byte_track_match_threshold,
+            byte_track_fuse_score=config.byte_track_fuse_score,
         )
         self.projector = (
             HomographyProjector.from_flat(config.homography_pixel_to_ground)

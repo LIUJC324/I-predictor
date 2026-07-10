@@ -67,7 +67,7 @@ def parse_args() -> argparse.Namespace:
         default=2500.0,
         help="Do not draw predictions when the last velocity jump exceeds this px/s threshold; <=0 disables.",
     )
-    parser.add_argument("--tracker-type", choices=("simple_iou", "sort_like"), default="simple_iou", help="Tracker backend.")
+    parser.add_argument("--tracker-type", choices=("simple_iou", "sort_like", "byte_track"), default="simple_iou", help="Tracker backend.")
     parser.add_argument("--tracker-iou-thres", type=float, default=0.25, help="Tracker association IoU threshold.")
     parser.add_argument("--sort-second-stage-iou", type=float, default=0.15, help="Low-confidence second-stage IoU for sort_like tracker.")
     parser.add_argument("--sort-high-confidence", type=float, default=0.5, help="High-confidence threshold for sort_like matching.")

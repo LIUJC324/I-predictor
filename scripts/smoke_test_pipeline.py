@@ -165,6 +165,14 @@ def main() -> None:
         max_missed_frames=6,
         tracker_type="sort_like",
     )
+    byte_track_samples = build_samples(
+        frames_by_session=frames_by_session,
+        history_size=2,
+        future_size=1,
+        iou_threshold=0.3,
+        max_missed_frames=6,
+        tracker_type="byte_track",
+    )
     samples_path = output_dir / "motion_samples.jsonl"
     save_samples(samples_path, samples)
 
@@ -173,6 +181,7 @@ def main() -> None:
         "callback_frames": len(callback_frames),
         "motion_samples": len(samples),
         "sort_like_motion_samples": len(sort_like_samples),
+        "byte_track_motion_samples": len(byte_track_samples),
         "sample_preview": samples[0].to_dict() if samples else None,
         "model_forward": try_model_forward(samples_path),
         "artifacts": {

@@ -40,7 +40,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--history", type=int, default=8, help="History length per sample.")
     p.add_argument("--future", type=int, default=5, help="Future length per sample.")
     p.add_argument("--iou-threshold", type=float, default=0.3, help="Tracker association IoU threshold.")
-    p.add_argument("--tracker-type", choices=("simple_iou", "sort_like"), default="simple_iou", help="Tracker backend.")
+    p.add_argument("--tracker-type", choices=("simple_iou", "sort_like", "byte_track"), default="simple_iou", help="Tracker backend.")
     p.add_argument("--max-missed-frames", type=int, default=6, help="Tracker max consecutive misses.")
     p.add_argument("--sort-second-stage-iou", type=float, default=0.15)
     p.add_argument("--sort-high-confidence", type=float, default=0.5)

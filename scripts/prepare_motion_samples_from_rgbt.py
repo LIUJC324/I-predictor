@@ -35,7 +35,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--future", type=int, default=5)
     parser.add_argument("--min-confidence", type=float, default=0.0)
     parser.add_argument("--iou-threshold", type=float, default=0.3)
-    parser.add_argument("--tracker-type", choices=("simple_iou", "sort_like"), default="simple_iou")
+    parser.add_argument("--tracker-type", choices=("simple_iou", "sort_like", "byte_track"), default="simple_iou")
     parser.add_argument("--max-missed-frames", type=int, default=6)
     parser.add_argument("--sort-second-stage-iou", type=float, default=0.15)
     parser.add_argument("--sort-high-confidence", type=float, default=0.5)

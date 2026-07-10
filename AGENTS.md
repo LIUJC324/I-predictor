@@ -2,7 +2,7 @@
 
 ## 项目结构与模块组织
 
-本仓库是面向智驾场景的人车轨迹预测项目。核心可复用代码位于 `src/`：`src/data/` 定义检测帧、轨迹观测、样本和预测输出结构；`src/tracking/` 提供 `simple_iou` 与 `sort_like` tracker；`src/prediction/` 包含数据集、指标和 `TransformerFusionPredictor`；`src/serving/` 封装离线/在线推理管线与坐标转换。运行脚本位于 `scripts/`，配置位于 `configs/`，说明文档位于 `docs/`。`outputs/` 和 `datasets/` 是本地工作目录，默认不提交。
+本仓库是面向智驾场景的人车轨迹预测项目。核心可复用代码位于 `src/`：`src/data/` 定义数据结构；`src/tracking/` 提供 `simple_iou`、`sort_like` 与类别隔离 `byte_track`；`src/prediction/` 包含数据集、指标和 `TransformerFusionPredictor`；`src/serving/` 封装推理与坐标转换。脚本、配置和文档分别位于 `scripts/`、`configs/`、`docs/`；`outputs/` 与 `datasets/` 默认不提交。
 
 ## 构建、测试与开发命令
 
@@ -26,9 +26,9 @@ python scripts/predict_from_frames.py --frames outputs/smoke_tests/latest_frames
 
 修改数据转换、tracker、dataset、模型 forward 或 serving 接口后，至少运行 `python scripts/health_check.py --profile core`。涉及 checkpoint、诊断集或指标结论时，运行 `python scripts/health_check.py --profile full --device auto`。正式训练前优先使用 `scripts/split_motion_samples.py` 做 session 级 train/val/test 划分，避免轨迹泄漏。所有新实验结果写入 `outputs/`，不要写入源码目录。
 
-涉及 tracker 鲁棒性时运行 `python scripts/run_tracker_ab.py --config configs/diagnostic_set.yaml`，只比较 tracker 变量，不重跑 YOLO。涉及 no-predict 策略时运行 `python scripts/calibrate_uncertainty_threshold.py --config configs/target_domain_finetune.yaml --checkpoint outputs/train_runs/run_20260624_010107/best.pt --device auto`，并把推荐阈值写入实验记录。需要补人工可信度证据时，先运行 `python scripts/export_manual_review_cases.py --predictions <predictions.jsonl> --limit 60` 导出核验清单，再运行 `python scripts/render_manual_review_sheet.py --cases-json outputs/diagnostics/manual_review_cases.json` 生成 HTML 辅助查看；人工回填后运行 `python scripts/summarize_manual_review_results.py --review-csv outputs/diagnostics/manual_review_cases.csv` 汇总结果。`manual_label` 必须使用脚本输出的允许标签，否则汇总状态会变成 `invalid_labels`；产物仍保存在 `outputs/`。
+涉及 tracker 鲁棒性时运行 `python scripts/run_tracker_ab.py --config configs/diagnostic_set.yaml`，只比较 tracker 变量，不重跑 YOLO；正式选择使用 `tune_tracker_lifecycle.py` 的固定规则。涉及 no-predict 时运行 `calibrate_uncertainty_threshold.py`。人工可信度证据通过 `export_manual_review_cases.py`、`render_manual_review_sheet.py` 和 `summarize_manual_review_results.py` 闭环；`manual_label` 必须使用允许标签，产物保存在 `outputs/`。
 
-新增 tracker 策略时必须保持默认行为兼容。`simple_iou` 的 `center_fallback_distance`、`center_fallback_min_iou`、`center_fallback_max_speed`、`center_fallback_max_scale_ratio` 和 `center_fallback_min_velocity_cosine` 默认应保持禁用；只有 `scripts/tune_tracker_lifecycle.py` 的固定规则通过后，才允许更新 `configs/public_video_v2.yaml` 中的默认 tracker 参数。
+新增 tracker 必须保持历史 baseline 可复现。`simple_iou` 的 center fallback 默认禁用；ByteTrack 依赖 `lap>=0.5.12`，必须按类别独立跟踪，避免人车 ID 互换。只有固定门禁通过后才能用于新数据版本；不要原地覆盖已经发布的数据包配置和指标。
 
 涉及公开视频数据扩展时，优先修改 `configs/public_video_v2.yaml`，每段视频必须包含 `source_page`、`download_url`、`usage` 和 `scene_tags`。构建前先运行 `python scripts/build_public_video_pack.py --config configs/public_video_v2.yaml --dry-run`，确认命令和 license 记录无误。
 

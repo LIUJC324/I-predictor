@@ -18,6 +18,33 @@ def load_acceptance_module():
 
 
 class AcceptanceReportTest(unittest.TestCase):
+    def test_tracker_tuning_accepts_a_nonbaseline_candidate_that_passed_fixed_rule(self) -> None:
+        module = load_acceptance_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report_dir = root / "outputs" / "diagnostics" / "tracker_lifecycle_tuning"
+            report_dir.mkdir(parents=True)
+            (report_dir / "tracker_lifecycle_tuning.json").write_text(
+                json.dumps(
+                    {
+                        "recommendation": {
+                            "selected_label": "byte_track_default",
+                            "should_update_config": True,
+                            "evaluations": [
+                                {"label": "simple_iou_baseline", "passed": False},
+                                {"label": "byte_track_default", "passed": True},
+                            ],
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            summary = module.summarize_tracker_tuning(root)
+
+        self.assertEqual(summary["status"], "pass")
+        self.assertTrue(summary["selected_candidate_passed"])
+
     def test_build_report_summarizes_core_evidence_and_warnings(self) -> None:
         module = load_acceptance_module()
         with tempfile.TemporaryDirectory() as tmp:

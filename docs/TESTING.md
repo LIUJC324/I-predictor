@@ -15,7 +15,7 @@ python scripts/health_check.py --profile core
 - `src/` 和 `scripts/` 可编译。
 - `tests/` 中的单元测试通过。
 - smoke pipeline 可生成标准帧、motion samples，并跑通模型 forward。
-- `simple_iou` 和 `sort_like` tracker 都能在最小样本上生成结果。
+- `simple_iou`、`sort_like` 和类别隔离 `byte_track` 都能在最小样本上生成结果。
 
 本机已经具备诊断集、checkpoint 和输出目录时运行完整回归：
 
@@ -47,7 +47,7 @@ python scripts/smoke_test_pipeline.py
 验证内容：
 
 - 模拟检测输入可转换为 `FrameDetections`。
-- `simple_iou` / `sort_like` tracker 可生成轨迹、速度和质量特征。
+- 三种 tracker 均可生成轨迹、速度和质量特征；ByteTrack smoke 同时验证 `lap` 依赖可用。
 - `build_motion_prediction_dataset.py` 可生成 `history/future` motion samples。
 - 模型 forward shape 正常。
 
@@ -214,7 +214,7 @@ python scripts/run_tracker_ab.py --config configs/diagnostic_set.yaml
 - `velocity_jump_count` 和 `id_switch_proxy_count` 是否下降。
 - 同一 checkpoint 下预测是否更稳定。
 
-当前结论：`sort_like` 在白天和夜间场景更稳，但拥挤路口 ID switch proxy 变差，下一轮仍保留 `simple_iou` 为默认值。
+当前结论：`sort_like` 未通过固定门禁；`byte_track` 在 diagnostic A/B 中显著减少 track 碎片，正式选择以 public-v2 lifecycle 固定规则为准。
 
 ## 10. Tracker Lifecycle 调参
 
@@ -225,6 +225,7 @@ python scripts/tune_tracker_lifecycle.py `
   --config configs/public_video_v2.yaml `
   --checkpoint outputs/train_runs/run_20260624_010107/best.pt `
   --max-mean-uncertainty 43.215626 `
+  --candidate byte_track_default `
   --device auto
 ```
 
@@ -233,9 +234,9 @@ python scripts/tune_tracker_lifecycle.py `
 - `outputs/diagnostics/tracker_lifecycle_tuning/tracker_lifecycle_tuning.json`
 - `outputs/diagnostics/tracker_lifecycle_tuning/tracker_lifecycle_tuning.md`
 
-当前结论：没有候选参数满足固定选择规则，继续保留 `simple_iou_baseline`。`simple_iou_looser_iou` 只能让拥挤横穿 `history_too_short` 下降约 `6.18%`，但 velocity jump 与 ID switch proxy 明显恶化。
+当前结论：类别隔离 `byte_track_default` 通过固定选择规则。相对 `simple_iou_baseline`，拥挤横穿 `history_too_short` 下降约 `56.64%`，总样本增加约 `4.47%`，velocity jump 下降约 `31.25%`，ID switch proxy 下降约 `53.61%`。`--candidate` 会自动补入 baseline，适合增量复验。
 
-新增 center fallback 候选后仍保留该结论：
+历史 center fallback 候选仍不采纳：
 
 - `simple_iou_center_120/180/240` 能让拥挤横穿 `history_too_short` 下降约 `27.97%`、`40.81%`、`49.38%`。
 - 但三者分别让总体 velocity jump 恶化约 `1631%`、`3413%`、`4725%`，不满足验收规则。
@@ -249,14 +250,14 @@ Serving 回归可使用以下三类 clip：
 python scripts/predict_from_frames.py `
   --frames datasets\motion_samples\public_video_v2\clips\mixkit_4401_crosswalk_crowd\frames.jsonl `
   --checkpoint outputs\train_runs\run_20260624_010107\best.pt `
-  --output outputs\diagnostics\serving_regression_crosswalk.jsonl `
-  --tracker-type simple_iou `
+  --output outputs\diagnostics\serving_regression_crosswalk_byte_track.jsonl `
+  --tracker-type byte_track `
   --min-track-age 8 `
   --max-mean-uncertainty 43.215626 `
   --device auto
 ```
 
-检查 `quality_diagnostics` 中是否包含 `association_score`、`association_center_fallback`、`association_center_speed`、`association_scale_ratio` 和 `association_velocity_cosine`。
+检查 `quality_diagnostics` 中是否包含 `association_score`、`tracker_is_byte_track` 和 track age/miss streak 字段。ByteTrack 必须按类别隔离，测试 `tests/test_byte_track.py` 会阻止 person/car 发生 ID 互换。
 
 ## 11. Uncertainty 阈值校准
 

@@ -9,7 +9,7 @@
 项目已经具备可运行闭环：
 
 - 标准数据结构：`FrameDetections`、`TrackObservation`、`MotionPredictionSample`、`TrajectoryPrediction`。
-- 跟踪模块：默认 `simple_iou`，可选 `sort_like` 追踪器用于鲁棒性 A/B。
+- 跟踪模块：保留 `simple_iou` baseline，并提供 `sort_like` 与按类别隔离的 `byte_track` 后端；ByteTrack 已通过 public-v2 固定鲁棒性门禁。
 - 预测模型：`TransformerFusionPredictor`，融合历史状态、空间 patch、质量特征和误差反馈。
 - 评估链路：ADE、FDE、velocity L1、point RMSE，以及常速度 baseline。
 - 服务接口：`src/serving/` 可从标准化检测帧输出统一预测 JSONL。
@@ -43,7 +43,7 @@ datasets/  本地数据集和伪标签包，默认不提交
 核心模块：
 
 - `src/data/structures.py`：统一输入、样本和预测输出 schema。
-- `src/tracking/tracker.py`：`simple_iou` 与 `sort_like` tracking backend。
+- `src/tracking/tracker.py`、`src/tracking/byte_track.py`：`simple_iou`、`sort_like` 与 ByteTrack tracking backend。
 - `src/prediction/`：数据集、指标和模型代码。
 - `src/serving/`：有状态推理管线和坐标转换工具。
 
@@ -185,7 +185,7 @@ python scripts/run_tracker_ab.py --config configs/diagnostic_set.yaml
 - `outputs/diagnostics/tracker_ab/tracker_ab.json`
 - `outputs/diagnostics/tracker_ab/tracker_ab.md`
 
-当前结论：`sort_like` 在白天道路和夜间道路上降低短轨迹比例，但在拥挤路口的 ID switch proxy 变差。因此默认仍保留 `simple_iou`，`sort_like` 先作为下一轮伪标签生成候选方案。
+当前结论：`sort_like` 未通过固定门禁；按类别隔离的 `byte_track` 在 public-v2 四段固定视频上通过门禁，拥挤横穿 `history_too_short` 相对下降约 `56.64%`，总 velocity jump 下降约 `31.25%`，ID switch proxy 下降约 `53.61%`。`simple_iou` 继续作为历史 baseline，下一版伪标签数据优先采用 ByteTrack。
 
 不确定度阈值校准：
 
@@ -221,6 +221,7 @@ python scripts/split_motion_samples.py `
 
 - `simple_iou`：可复现 baseline，使用贪心 IoU 关联。
 - `sort_like`：无额外依赖的 SORT 风格 tracker，使用常速度预测框、中心距离门控和低置信二阶段匹配。
+- `byte_track`：基于 Ultralytics ByteTrack，按目标类别独立关联并映射为项目级唯一 ID，支持 Kalman 预测、遮挡恢复和置信度融合。
 
 预测输出包含：
 
@@ -257,7 +258,8 @@ python scripts/split_motion_samples.py `
 - 2026-06-25 的 public-v2 lifecycle 调参显示，center fallback 能降低拥挤横穿场景的 `history_too_short`，但会显著放大 `velocity_jump_count`，因此暂不写入 `configs/public_video_v2.yaml` 默认配置。
 - 加入速度和尺度门控后，`simple_iou_center_120_gated_strict` 能把 velocity jump 恶化压到 `0%`，但 ID switch proxy 仍恶化约 `25.43%`，仍不满足固定验收规则。
 - 加入运动方向一致性后，`simple_iou_center_120_motion_consistent` 的 ID switch proxy 恶化降至约 `16.49%`，但拥挤横穿 `history_too_short` 只下降约 `3.23%`，仍不满足固定验收规则。
-- 当前默认 tracker 仍保持 `simple_iou`；`sort_like` 与 center fallback 只作为 A/B 或下一轮伪标签生成候选。
+- 2026-07-10 的类别隔离 ByteTrack 复验通过固定规则：拥挤 `history_too_short` 下降约 `56.64%`，总样本增加约 `4.47%`，velocity jump 下降约 `31.25%`，ID switch proxy 下降约 `53.61%`。
+- `simple_iou` 继续保留为历史可复现 baseline；public-v2 生成配置不原地覆盖，下一版数据包将使用 `byte_track` 重新生成样本并单独训练评估。
 - serving 输出的 `quality_diagnostics` 已包含 `association_score`、`association_center_fallback`、`association_center_speed`、`association_scale_ratio` 和 `association_velocity_cosine`，可用于判断轨迹是否由 fallback 续接以及续接是否可信。
 - `export_manual_review_cases.py` 可从预测 JSONL 中按风险和场景多样性抽取人工核验样本，缓解公开视频伪标签缺少人工真值的问题；当前本地清单为 60 个样本。
 - `render_manual_review_sheet.py` 可把核验样本渲染成自包含 HTML，小图中蓝色为历史轨迹、红色为预测轨迹，并提供可选 source video 时间点链接，便于人工判断。

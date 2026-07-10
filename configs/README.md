@@ -18,7 +18,7 @@ Current configs are intentionally limited to the active display and regression w
 - `baseline_comparison_public_v2.yaml`: comparison template for public-video v2 validation.
 - `regression/kitti_eval_run_20260416_173002.yaml`: KITTI checkpoint regression eval config.
 
-Use `scripts/run_tracker_ab.py --config configs/diagnostic_set.yaml` for tracker A/B. Keep `tracker_type: simple_iou` as the reproducible default unless the fixed diagnostic set shows stable gains across day, night, and crowded clips.
+Use `scripts/run_tracker_ab.py --config configs/diagnostic_set.yaml` for tracker A/B. Keep `simple_iou` as the historical baseline; the class-aware `byte_track` backend passed the public-v2 fixed gate and should be used through a new versioned data recipe rather than by overwriting old pack metadata.
 
 ## Examples
 

@@ -1,5 +1,6 @@
 """Tracking module for i-predictor."""
 
+from src.tracking.byte_track import ByteTrackManager
 from src.tracking.tracker import (
     SimpleTrackManager,
     SortLikeTrackManager,
@@ -9,6 +10,7 @@ from src.tracking.tracker import (
 )
 
 __all__ = [
+    "ByteTrackManager",
     "SimpleTrackManager",
     "SortLikeTrackManager",
     "TrackState",

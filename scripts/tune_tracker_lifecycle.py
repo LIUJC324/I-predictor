@@ -169,6 +169,20 @@ CANDIDATES: List[Dict[str, Any]] = [
         "sort_high_confidence": 0.45,
         "sort_max_center_distance": 240.0,
     },
+    {
+        "label": "byte_track_default",
+        "tracker_type": "byte_track",
+        "tracker_iou_threshold": 0.3,
+        "max_missed_frames": 6,
+        "min_track_age": 8,
+        "byte_track_frame_rate": 30,
+        "byte_track_high_threshold": 0.25,
+        "byte_track_low_threshold": 0.10,
+        "byte_track_new_track_threshold": 0.25,
+        "byte_track_buffer": 30,
+        "byte_track_match_threshold": 0.80,
+        "byte_track_fuse_score": True,
+    },
 ]
 
 
@@ -180,7 +194,23 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--device", type=str, default="auto")
     p.add_argument("--output-dir", type=Path, default=PROJECT_ROOT / "outputs" / "diagnostics" / "tracker_lifecycle_tuning")
     p.add_argument("--clip", action="append", default=None, help="Optional clip id override; can be repeated.")
+    p.add_argument("--candidate", action="append", default=None, help="Candidate label override; baseline is always included.")
     return p.parse_args()
+
+
+def _load_selected_candidates(selected: Iterable[str] | None) -> List[Dict[str, Any]]:
+    if not selected:
+        return list(CANDIDATES)
+    by_label = {str(candidate["label"]): candidate for candidate in CANDIDATES}
+    requested = ["simple_iou_baseline", *[str(label) for label in selected]]
+    missing = sorted({label for label in requested if label not in by_label})
+    if missing:
+        raise ValueError(f"Configured candidate labels not found: {missing}")
+    labels: List[str] = []
+    for label in requested:
+        if label not in labels:
+            labels.append(label)
+    return [by_label[label] for label in labels]
 
 
 def _clip_value(clip: Dict[str, Any], pack: Dict[str, Any], key: str, default: Any) -> Any:
@@ -222,6 +252,13 @@ def _candidate_params(candidate: Dict[str, Any]) -> Dict[str, Any]:
         "center_fallback_max_speed": float(candidate.get("center_fallback_max_speed", 0.0)),
         "center_fallback_max_scale_ratio": float(candidate.get("center_fallback_max_scale_ratio", 0.0)),
         "center_fallback_min_velocity_cosine": float(candidate.get("center_fallback_min_velocity_cosine", -1.0)),
+        "byte_track_frame_rate": int(candidate.get("byte_track_frame_rate", 30)),
+        "byte_track_high_threshold": float(candidate.get("byte_track_high_threshold", 0.25)),
+        "byte_track_low_threshold": float(candidate.get("byte_track_low_threshold", 0.10)),
+        "byte_track_new_track_threshold": float(candidate.get("byte_track_new_track_threshold", 0.25)),
+        "byte_track_buffer": int(candidate.get("byte_track_buffer", 30)),
+        "byte_track_match_threshold": float(candidate.get("byte_track_match_threshold", 0.80)),
+        "byte_track_fuse_score": bool(candidate.get("byte_track_fuse_score", True)),
     }
 
 
@@ -268,6 +305,13 @@ def _run_prediction_status(
             center_fallback_max_speed=params["center_fallback_max_speed"],
             center_fallback_max_scale_ratio=params["center_fallback_max_scale_ratio"],
             center_fallback_min_velocity_cosine=params["center_fallback_min_velocity_cosine"],
+            byte_track_frame_rate=params["byte_track_frame_rate"],
+            byte_track_high_threshold=params["byte_track_high_threshold"],
+            byte_track_low_threshold=params["byte_track_low_threshold"],
+            byte_track_new_track_threshold=params["byte_track_new_track_threshold"],
+            byte_track_buffer=params["byte_track_buffer"],
+            byte_track_match_threshold=params["byte_track_match_threshold"],
+            byte_track_fuse_score=params["byte_track_fuse_score"],
         )
     )
     status_counts: Dict[str, int] = {}
@@ -329,6 +373,13 @@ def evaluate_clip(
         center_fallback_max_speed=params["center_fallback_max_speed"],
         center_fallback_max_scale_ratio=params["center_fallback_max_scale_ratio"],
         center_fallback_min_velocity_cosine=params["center_fallback_min_velocity_cosine"],
+        byte_track_frame_rate=params["byte_track_frame_rate"],
+        byte_track_high_threshold=params["byte_track_high_threshold"],
+        byte_track_low_threshold=params["byte_track_low_threshold"],
+        byte_track_new_track_threshold=params["byte_track_new_track_threshold"],
+        byte_track_buffer=params["byte_track_buffer"],
+        byte_track_match_threshold=params["byte_track_match_threshold"],
+        byte_track_fuse_score=params["byte_track_fuse_score"],
         min_track_age=params["min_track_age"],
         max_bbox_area_ratio=max_bbox,
         max_velocity_delta_norm=max_velocity_delta,
@@ -352,6 +403,13 @@ def evaluate_clip(
         center_fallback_max_speed=params["center_fallback_max_speed"],
         center_fallback_max_scale_ratio=params["center_fallback_max_scale_ratio"],
         center_fallback_min_velocity_cosine=params["center_fallback_min_velocity_cosine"],
+        byte_track_frame_rate=params["byte_track_frame_rate"],
+        byte_track_high_threshold=params["byte_track_high_threshold"],
+        byte_track_low_threshold=params["byte_track_low_threshold"],
+        byte_track_new_track_threshold=params["byte_track_new_track_threshold"],
+        byte_track_buffer=params["byte_track_buffer"],
+        byte_track_match_threshold=params["byte_track_match_threshold"],
+        byte_track_fuse_score=params["byte_track_fuse_score"],
     )
     prediction = _run_prediction_status(
         frames_by_session=frames_by_session,
@@ -508,6 +566,7 @@ def main() -> None:
     pack = dict(cfg.get("pack") or {})
     output_root = resolve_project_path(pack.get("output_root", "datasets/motion_samples/public_video_v2"))
     clips = _load_selected_clips(cfg, args.clip)
+    candidates = _load_selected_candidates(args.candidate)
     report: Dict[str, Any] = {
         "config": str(args.config.resolve()),
         "checkpoint": str(args.checkpoint.resolve()),
@@ -516,7 +575,7 @@ def main() -> None:
         "max_mean_uncertainty": float(args.max_mean_uncertainty),
         "candidates": [],
     }
-    for candidate in CANDIDATES:
+    for candidate in candidates:
         candidate_result: Dict[str, Any] = {
             "label": str(candidate["label"]),
             "params": _candidate_params(candidate),

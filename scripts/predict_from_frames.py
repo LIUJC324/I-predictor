@@ -22,7 +22,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--checkpoint", type=Path, required=True, help="Model checkpoint best.pt or last.pt.")
     p.add_argument("--output", type=Path, required=True, help="Output prediction JSONL.")
     p.add_argument("--device", type=str, default="auto")
-    p.add_argument("--tracker-type", choices=("simple_iou", "sort_like"), default="simple_iou")
+    p.add_argument("--tracker-type", choices=("simple_iou", "sort_like", "byte_track"), default="simple_iou")
     p.add_argument("--tracker-iou-threshold", type=float, default=0.3)
     p.add_argument("--max-missed-frames", type=int, default=6)
     p.add_argument("--history-size", type=int, default=8)
@@ -48,6 +48,13 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--center-fallback-max-speed", type=float, default=0.0, help="Max fallback center speed in px/s; <=0 disables.")
     p.add_argument("--center-fallback-max-scale-ratio", type=float, default=0.0, help="Max fallback bbox width/height ratio change; <=0 disables.")
     p.add_argument("--center-fallback-min-velocity-cosine", type=float, default=-1.0, help="Minimum cosine between previous and fallback velocity; <-1 disables.")
+    p.add_argument("--byte-track-frame-rate", type=int, default=30)
+    p.add_argument("--byte-track-high-threshold", type=float, default=0.25)
+    p.add_argument("--byte-track-low-threshold", type=float, default=0.10)
+    p.add_argument("--byte-track-new-track-threshold", type=float, default=0.25)
+    p.add_argument("--byte-track-buffer", type=int, default=30)
+    p.add_argument("--byte-track-match-threshold", type=float, default=0.80)
+    p.add_argument("--byte-track-fuse-score", action=argparse.BooleanOptionalAction, default=True)
     return p.parse_args()
 
 
@@ -91,6 +98,13 @@ def main() -> None:
             center_fallback_max_speed=args.center_fallback_max_speed,
             center_fallback_max_scale_ratio=args.center_fallback_max_scale_ratio,
             center_fallback_min_velocity_cosine=args.center_fallback_min_velocity_cosine,
+            byte_track_frame_rate=args.byte_track_frame_rate,
+            byte_track_high_threshold=args.byte_track_high_threshold,
+            byte_track_low_threshold=args.byte_track_low_threshold,
+            byte_track_new_track_threshold=args.byte_track_new_track_threshold,
+            byte_track_buffer=args.byte_track_buffer,
+            byte_track_match_threshold=args.byte_track_match_threshold,
+            byte_track_fuse_score=args.byte_track_fuse_score,
         )
     )
     args.output.resolve().parent.mkdir(parents=True, exist_ok=True)
@@ -134,6 +148,13 @@ def main() -> None:
                 "center_fallback_max_speed": args.center_fallback_max_speed,
                 "center_fallback_max_scale_ratio": args.center_fallback_max_scale_ratio,
                 "center_fallback_min_velocity_cosine": args.center_fallback_min_velocity_cosine,
+                "byte_track_frame_rate": args.byte_track_frame_rate,
+                "byte_track_high_threshold": args.byte_track_high_threshold,
+                "byte_track_low_threshold": args.byte_track_low_threshold,
+                "byte_track_new_track_threshold": args.byte_track_new_track_threshold,
+                "byte_track_buffer": args.byte_track_buffer,
+                "byte_track_match_threshold": args.byte_track_match_threshold,
+                "byte_track_fuse_score": args.byte_track_fuse_score,
             },
             ensure_ascii=False,
             indent=2,

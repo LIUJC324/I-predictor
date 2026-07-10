@@ -119,11 +119,18 @@ def summarize_tracker_tuning(root: Path) -> Dict[str, Any]:
     recommendation = dict(payload.get("recommendation") or {})
     selected = str(recommendation.get("selected_label", "unknown"))
     should_update = bool(recommendation.get("should_update_config", False))
+    evaluations = {
+        str(item.get("label", "")): item
+        for item in recommendation.get("evaluations") or []
+    }
+    selected_passed = bool((evaluations.get(selected) or {}).get("passed", False))
+    baseline_safe = selected == "simple_iou_baseline" and not should_update
     return {
-        "status": "pass" if selected == "simple_iou_baseline" and not should_update else "warning",
+        "status": "pass" if selected_passed or baseline_safe else "warning",
         "source": _source(path, root),
         "selected_label": selected,
         "should_update_config": should_update,
+        "selected_candidate_passed": selected_passed,
         "summary": f"selected={selected}, update_config={should_update}",
     }
 
@@ -227,13 +234,13 @@ def build_acceptance_report(root: Path = PROJECT_ROOT) -> Dict[str, Any]:
     risks = [
         "公开视频伪标签不是人工真值，不能作为安全认证指标。",
         "像素平面轨迹未标定时不能解释为米制驾驶轨迹。",
-        "拥挤横穿场景仍存在短轨迹和 ID switch 风险，当前默认 tracker 保持保守配置。",
+        "ByteTrack 已通过 proxy 门禁，但局部场景的 ID switch 和速度跳变仍需人工核验。",
     ]
     next_actions = [
         "打开 manual_review_sheet.html 辅助核验，回填 manual_review_cases.csv 后运行 summarize_manual_review_results.py。",
-        "根据人工核验中的 critical error 分布修正 no-predict 阈值或 tracker 策略。",
-        "引入可选 ByteTrack/SORT 类 tracker 作为 public-v2 A/B 对照。",
-        "在 tracker 稳定后再做 public-v2 session split 短轮微调。",
+        "从既有 frames 构建独立 ByteTrack 数据版本，保留 public-v2 历史包不变。",
+        "对 ByteTrack 数据版本做 session split、短轮微调和同域 val/test 对比。",
+        "把拥挤、白天和低光 serving 回归纳入硬门禁，并补长视频性能测试。",
     ]
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),

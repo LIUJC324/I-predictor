@@ -1,8 +1,8 @@
 # 下一阶段计划
 
-更新时间：2026-06-25
+更新时间：2026-07-10
 
-当前项目已经具备标准化数据结构、轻量 tracker、`TransformerFusionPredictor`、KITTI/公开视频像素域 checkpoint、baseline comparison 和诊断视频链路。下一阶段目标不是单纯优化展示效果，而是把项目推进为完整可运行、可复现、可评估、可扩展的智驾场景人车轨迹预测系统。
+当前项目已经具备标准化数据结构、多后端 tracker、`TransformerFusionPredictor`、KITTI/公开视频像素域 checkpoint、baseline comparison 和诊断视频链路。后续按完整可运行、可复现、可评估、可部署接入的智驾场景人车轨迹预测系统推进，不以轻量演示为终点。
 
 ## 阶段 1：工程可运行性固化
 
@@ -33,11 +33,11 @@ python scripts/health_check.py --profile core
 
 下一步优先：
 
-1. 已正式构建 `public_video_v2`，并用 `--pack-config` 固化 usage/session split。
-2. 先针对拥挤横穿短轨迹问题调 tracker lifecycle 和过滤阈值。
-3. 再用 public-v2 session split 配置做短轮目标域训练，并与历史随机划分结果分开记录。
-4. 分场景统计指标：白天、夜间、拥挤、近景大框、短轨迹、低置信度。
-5. 每个 checkpoint 记录数据域、坐标系、样本数、配置、指标和命令。
+1. 保留 `public_video_v2` 作为 `simple_iou` 历史数据版本。
+2. 从既有 frames 构建独立 ByteTrack 数据版本，重新生成 motion samples、session split 和 manifest。
+3. 用新数据版本做短轮目标域训练，并与历史 checkpoint 分开记录。
+4. 持续输出白天、夜间、拥挤、近景大框、短轨迹和低置信度切片指标。
+5. 每个 checkpoint 记录数据域、坐标系、tracker、样本数、配置、指标和命令。
 
 验收：
 
@@ -48,20 +48,20 @@ python scripts/health_check.py --profile core
 
 已落地：
 
-- `tracker_type: simple_iou | sort_like`。
+- `tracker_type: simple_iou | sort_like | byte_track`。
 - `sort_like` 使用常速度预测框、中心距离门控和低置信二阶段匹配。
 - 诊断统计包含短轨迹比例、bbox 占比、速度跳变和 ID switch proxy。
 - `scripts/run_tracker_ab.py` 可在既有诊断 `frames.jsonl` 上自动生成 tracker A/B 报告。
-- 当前 A/B 显示 `sort_like` 在白天和夜间有改善，但拥挤路口 ID switch proxy 变差。
-- `scripts/tune_tracker_lifecycle.py` 已验证固定 lifecycle 候选，当前没有候选满足 public-v2 选择规则。
+- `byte_track` 按类别独立运行，避免人车 ID 互换，并将内部轨迹映射为项目级唯一 ID。
+- `scripts/tune_tracker_lifecycle.py` 支持 `--candidate` 增量复验；类别隔离 `byte_track_default` 已通过 public-v2 固定选择规则。
 - `simple_iou` 已提供默认关闭的中心距离 fallback 实验入口，参数为 `center_fallback_distance`、`center_fallback_min_iou`、`center_fallback_max_speed`、`center_fallback_max_scale_ratio` 和 `center_fallback_min_velocity_cosine`。当前 public-v2 调参显示，未门控版本会显著放大速度跳变；加入速度、尺度和运动方向门控后仍无法同时满足短轨迹改善与 ID 稳定，因此不进入默认配置。
 
 下一步：
 
-1. 保留 `simple_iou` 默认值，不采用当前 lifecycle 候选参数。
-2. 针对拥挤横穿场景设计带身份一致性和遮挡状态的轨迹延续策略，避免单纯中心距离放宽导致 ID switch。
-3. 将 `sort_like` 与 center fallback 作为伪标签生成候选，但必须先通过拥挤场景复核。
-4. 若轻量策略仍不能降低短轨迹且保持速度稳定，再考虑引入外部 ByteTrack/SORT 实现。
+1. 保留 `simple_iou` 作为历史 baseline，不再继续放宽 center fallback。
+2. 新数据版本和 serving 首选 `byte_track`，但继续保留 tracker 可配置与回退能力。
+3. 对白天混行中局部 velocity jump 和 ID switch proxy 回归做人工复核。
+4. 增加长视频稳定性、内存占用和异常输入测试，为持续运行做准备。
 
 验收：
 
