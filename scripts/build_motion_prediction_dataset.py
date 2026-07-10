@@ -12,6 +12,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.data.structures import FrameDetections, MotionPredictionSample, TrackObservation
+from src.serving.runtime import StreamLifecycle
 from src.tracking.tracker import build_track_manager
 
 
@@ -207,8 +208,17 @@ def build_samples(
             byte_track_match_threshold=byte_track_match_threshold,
             byte_track_fuse_score=byte_track_fuse_score,
         )
+        lifecycle = StreamLifecycle(
+            session_transition_policy="error",
+            frame_order_policy="error",
+        )
         history_by_track: Dict[int, List[TrackObservation]] = defaultdict(list)
         for frame in frames:
+            if frame.session_id != session_id:
+                raise ValueError(
+                    f"frames_by_session key {session_id!r} contains frame from {frame.session_id!r}"
+                )
+            lifecycle.observe(frame)
             observations = tracker.update(frame)
             for observation in observations:
                 history_by_track[observation.track_id].append(observation)

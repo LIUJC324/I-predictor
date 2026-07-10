@@ -95,6 +95,30 @@ class HealthCheckTest(unittest.TestCase):
         self.assertTrue(any("public_video_v2_bytetrack" in path for path in paths))
         self.assertTrue(any("run_20260710_201437" in path for path in paths))
 
+    def test_stream_stability_check_runs_fixed_repeated_session_gate(self) -> None:
+        health_check = load_health_check_module()
+        with patch.object(
+            health_check,
+            "run_subprocess",
+            return_value={"name": "stream_stability", "status": "ok", "returncode": 0},
+        ) as run:
+            result = health_check.stream_stability_check("cuda")
+
+        self.assertEqual(result["status"], "ok")
+        command = run.call_args.args[1]
+        self.assertIn("run_stream_stability_test.py", command[1])
+        self.assertIn("stream_stability_public_v2_bytetrack.yaml", command[3])
+        self.assertEqual(command[-1], "cuda")
+
+    def test_stream_stability_assets_include_config_frames_and_checkpoint(self) -> None:
+        health_check = load_health_check_module()
+
+        paths = [str(path) for path in health_check.required_paths_for_stream_stability()]
+
+        self.assertTrue(any("stream_stability_public_v2_bytetrack.yaml" in path for path in paths))
+        self.assertTrue(any("mixkit_4401_crosswalk_crowd" in path for path in paths))
+        self.assertTrue(any("run_20260710_201437" in path for path in paths))
+
 
 if __name__ == "__main__":
     unittest.main()

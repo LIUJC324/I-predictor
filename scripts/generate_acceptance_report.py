@@ -292,6 +292,64 @@ def summarize_serving_regression(root: Path) -> Dict[str, Any]:
     }
 
 
+def summarize_stream_stability(root: Path) -> Dict[str, Any]:
+    path = (
+        root
+        / "outputs"
+        / "diagnostics"
+        / "stream_stability_public_v2_bytetrack"
+        / "stream_stability_report.json"
+    )
+    payload = _load_json(path)
+    if payload is None:
+        return {
+            "status": "missing",
+            "source": _source(path, root),
+            "summary": "缺少 stream stability report",
+        }
+    metrics = dict(payload.get("metrics") or {})
+    gates = dict(payload.get("gates") or {})
+    expected_frames = int(metrics.get("expected_frames", 0))
+    frames_processed = int(metrics.get("frames_processed", -1))
+    frames_rejected = int(metrics.get("frames_rejected", -1))
+    processing_failures = int(metrics.get("processing_failures", -1))
+    session_resets = int(metrics.get("session_resets", -1))
+    expected_resets = int(metrics.get("expected_session_resets", -1))
+    processing_fps = float(metrics.get("processing_fps", 0.0))
+    rss_growth = float(metrics.get("rss_peak_growth_mb", float("inf")))
+    gpu_growth = metrics.get("gpu_peak_growth_mb")
+    max_active_tracks = int(metrics.get("max_active_tracks", -1))
+    passed = (
+        str(payload.get("status")) == "pass"
+        and expected_frames > 0
+        and frames_processed == expected_frames
+        and frames_rejected == 0
+        and processing_failures == 0
+        and session_resets == expected_resets
+        and processing_fps >= float(gates.get("min_processing_fps", 0.0))
+        and rss_growth <= float(gates.get("max_rss_growth_mb", float("inf")))
+        and max_active_tracks <= int(gates.get("max_active_tracks", max_active_tracks))
+    )
+    if gpu_growth is not None:
+        passed = passed and float(gpu_growth) <= float(
+            gates.get("max_gpu_growth_mb", float("inf"))
+        )
+    return {
+        "status": "pass" if passed else "fail",
+        "source": _source(path, root),
+        "frames_processed": frames_processed,
+        "processing_fps": processing_fps,
+        "rss_peak_growth_mb": rss_growth,
+        "gpu_peak_growth_mb": gpu_growth,
+        "session_resets": session_resets,
+        "max_active_tracks": max_active_tracks,
+        "summary": (
+            f"{frames_processed}/{expected_frames} frames, {processing_fps:.2f} FPS, "
+            f"RSS +{rss_growth:.2f} MB, active_tracks<={max_active_tracks}"
+        ),
+    }
+
+
 def summarize_tracker_tuning(root: Path) -> Dict[str, Any]:
     path = root / "outputs" / "diagnostics" / "tracker_lifecycle_tuning" / "tracker_lifecycle_tuning.json"
     payload = _load_json(path)
@@ -407,6 +465,7 @@ def build_acceptance_report(root: Path = PROJECT_ROOT) -> Dict[str, Any]:
         "bytetrack_data_version": summarize_bytetrack_data_version(root),
         "bytetrack_checkpoint": summarize_bytetrack_checkpoint(root),
         "serving_regression": summarize_serving_regression(root),
+        "stream_stability": summarize_stream_stability(root),
         "manual_review_packet": summarize_manual_review_packet(root),
         "manual_review_results": summarize_manual_review_results(root),
         "manual_review_sheet": summarize_manual_review_sheet(root),
@@ -423,8 +482,8 @@ def build_acceptance_report(root: Path = PROJECT_ROOT) -> Dict[str, Any]:
     next_actions = [
         "打开 manual_review_sheet.html 辅助核验，回填 manual_review_cases.csv 后运行 summarize_manual_review_results.py。",
         "复核夜间 val 小幅退化和白天混行中的 ID switch，决定 checkpoint 场景回退规则。",
-        "补异常输入、长时内存占用和连续运行稳定性测试。",
-        "在 tracker 与 serving 稳定后推进邻居交互、多假设输出和地面坐标评估。",
+        "增加 checkpoint 注册、配置兼容性校验和显式回退策略。",
+        "补多摄像头并发资源预算，再推进邻居交互、多假设输出和地面坐标评估。",
     ]
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),

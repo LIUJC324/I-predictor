@@ -91,6 +91,39 @@ def evaluate_scenario(
         failures.append(
             f"min_processing_fps: {processing_fps:.3f} < {min_processing_fps:.3f}"
         )
+    runtime_stats = summary.get("runtime_stats")
+    if not isinstance(runtime_stats, dict):
+        failures.append("runtime_stats missing from prediction summary")
+        runtime_stats = {}
+    expected_frames = int(summary.get("num_frames", 0))
+    if int(runtime_stats.get("frames_received", -1)) != expected_frames:
+        failures.append("runtime_stats frames_received mismatch")
+    if int(runtime_stats.get("frames_processed", -1)) != expected_frames:
+        failures.append("runtime_stats frames_processed mismatch")
+    frames_rejected = int(runtime_stats.get("frames_rejected", -1))
+    if frames_rejected != 0:
+        failures.append(f"runtime_stats frames_rejected={frames_rejected}")
+    processing_failures = int(runtime_stats.get("processing_failures", -1))
+    if processing_failures != 0:
+        failures.append(f"runtime_stats processing_failures={processing_failures}")
+    max_session_resets = int(scenario.get("max_session_resets", 0))
+    session_resets = int(runtime_stats.get("session_resets", -1))
+    if session_resets < 0 or session_resets > max_session_resets:
+        failures.append(
+            f"runtime_stats session_resets={session_resets} > {max_session_resets}"
+        )
+    max_order_resets = int(scenario.get("max_order_resets", 0))
+    order_resets = int(runtime_stats.get("order_resets", -1))
+    if order_resets < 0 or order_resets > max_order_resets:
+        failures.append(f"runtime_stats order_resets={order_resets} > {max_order_resets}")
+    max_active_tracks_limit = int(scenario.get("max_active_tracks", 0))
+    max_active_tracks = int(runtime_stats.get("max_active_tracks", -1))
+    if max_active_tracks < 0 or (
+        max_active_tracks_limit > 0 and max_active_tracks > max_active_tracks_limit
+    ):
+        failures.append(
+            f"runtime_stats max_active_tracks={max_active_tracks} > {max_active_tracks_limit}"
+        )
     if abs(float(summary.get("ok_ratio", -1.0)) - ok_ratio) > 1e-6:
         failures.append("summary ok_ratio mismatch")
     if abs(float(summary.get("no_predict_ratio", -1.0)) - no_predict_ratio) > 1e-6:
@@ -137,6 +170,7 @@ def evaluate_scenario(
         "ok_ratio": ok_ratio,
         "no_predict_ratio": no_predict_ratio,
         "processing_fps": processing_fps,
+        "runtime_stats": runtime_stats,
     }
 
 

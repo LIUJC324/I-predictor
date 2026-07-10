@@ -212,6 +212,51 @@ class AcceptanceReportTest(unittest.TestCase):
         self.assertEqual(summary["num_scenarios"], 3)
         self.assertEqual(summary["min_processing_fps"], 20.0)
 
+    def test_stream_stability_summary_requires_bounded_growth_and_complete_processing(self) -> None:
+        module = load_acceptance_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = (
+                root
+                / "outputs"
+                / "diagnostics"
+                / "stream_stability_public_v2_bytetrack"
+                / "stream_stability_report.json"
+            )
+            report.parent.mkdir(parents=True)
+            report.write_text(
+                json.dumps(
+                    {
+                        "status": "pass",
+                        "metrics": {
+                            "expected_frames": 2250,
+                            "frames_processed": 2250,
+                            "frames_rejected": 0,
+                            "processing_failures": 0,
+                            "session_resets": 4,
+                            "expected_session_resets": 4,
+                            "processing_fps": 100.0,
+                            "rss_peak_growth_mb": 1.0,
+                            "gpu_peak_growth_mb": 0.5,
+                            "max_active_tracks": 10,
+                        },
+                        "gates": {
+                            "min_processing_fps": 10.0,
+                            "max_rss_growth_mb": 64.0,
+                            "max_gpu_growth_mb": 64.0,
+                            "max_active_tracks": 100,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            summary = module.summarize_stream_stability(root)
+
+        self.assertEqual(summary["status"], "pass")
+        self.assertEqual(summary["frames_processed"], 2250)
+        self.assertEqual(summary["rss_peak_growth_mb"], 1.0)
+
     def test_tracker_tuning_accepts_a_nonbaseline_candidate_that_passed_fixed_rule(self) -> None:
         module = load_acceptance_module()
         with tempfile.TemporaryDirectory() as tmp:
@@ -388,6 +433,40 @@ class AcceptanceReportTest(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
+            stability_report = (
+                root
+                / "outputs"
+                / "diagnostics"
+                / "stream_stability_public_v2_bytetrack"
+                / "stream_stability_report.json"
+            )
+            stability_report.parent.mkdir(parents=True)
+            stability_report.write_text(
+                json.dumps(
+                    {
+                        "status": "pass",
+                        "metrics": {
+                            "expected_frames": 2250,
+                            "frames_processed": 2250,
+                            "frames_rejected": 0,
+                            "processing_failures": 0,
+                            "session_resets": 4,
+                            "expected_session_resets": 4,
+                            "processing_fps": 100.0,
+                            "rss_peak_growth_mb": 1.0,
+                            "gpu_peak_growth_mb": 0.5,
+                            "max_active_tracks": 10,
+                        },
+                        "gates": {
+                            "min_processing_fps": 10.0,
+                            "max_rss_growth_mb": 64.0,
+                            "max_gpu_growth_mb": 64.0,
+                            "max_active_tracks": 100,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
             (root / "outputs" / "diagnostics" / "tracker_lifecycle_tuning" / "tracker_lifecycle_tuning.json").write_text(
                 json.dumps(
                     {
@@ -431,6 +510,7 @@ class AcceptanceReportTest(unittest.TestCase):
         self.assertEqual(report["checks"]["bytetrack_data_version"]["status"], "pass")
         self.assertEqual(report["checks"]["bytetrack_checkpoint"]["status"], "pass")
         self.assertEqual(report["checks"]["serving_regression"]["status"], "pass")
+        self.assertEqual(report["checks"]["stream_stability"]["status"], "pass")
         self.assertEqual(report["checks"]["manual_review_packet"]["status"], "pass")
         self.assertEqual(report["checks"]["manual_review_packet"]["num_cases"], 12)
         self.assertEqual(report["checks"]["manual_review_results"]["status"], "pass")

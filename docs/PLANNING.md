@@ -60,8 +60,8 @@ python scripts/health_check.py --profile core
 
 1. 保留 `simple_iou` 作为历史 baseline，不再继续放宽 center fallback。
 2. 新数据版本和 serving 首选 `byte_track`，但继续保留 tracker 可配置与回退能力。
-3. 对白天混行中局部 velocity jump 和 ID switch proxy 回归做人工复核。
-4. 增加长视频稳定性、内存占用和异常输入测试，为持续运行做准备。
+3. session 隔离、乱序拒绝、非法输入校验和异常恢复已进入核心 serving 契约。
+4. 5 session / 2250 帧稳定性门禁已通过；下一步扩展到 checkpoint 注册与多流资源预算。
 
 验收：
 

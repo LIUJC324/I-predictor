@@ -27,6 +27,7 @@
 21. 新增 `scripts/summarize_manual_review_results.py`，可在组员回填人工标签后汇总 reviewed ratio、标签分布、非法标签数和 critical error 比例。
 22. 新增类别隔离的 `ByteTrackManager`，贯通数据构建、诊断、serving、CLI 和 smoke；`tune_tracker_lifecycle.py` 支持 `--candidate` 增量复验。
 23. 新增 `build_derived_motion_pack.py` 和版本化 ByteTrack recipe，可从冻结 frames 派生独立数据包，记录 SHA-256、来源和逐 clip 诊断，并阻止原地覆盖历史包。
+24. serving 核心新增 `StreamLifecycle`：隔离 session、拒绝乱序与非法帧、处理异常后恢复干净状态，并输出有界运行统计；新增重复 session 内存/吞吐门禁。
 
 ## 当前可复现结果
 
@@ -62,6 +63,8 @@
 - Gated center fallback tuning: `simple_iou_center_120_gated_strict` 可让拥挤横穿 `history_too_short` 下降约 `7.72%`，且 velocity jump 不恶化；`simple_iou_center_180_gated_strict` 下降约 `9.49%`，velocity jump 也不恶化。但两者 ID switch proxy 分别恶化约 `25.43%`、`27.84%`，仍不满足固定验收规则。
 - Motion-consistent fallback tuning: `simple_iou_center_120_motion_consistent` 将 ID switch proxy 恶化降至约 `16.49%`，`simple_iou_center_180_motion_consistent` 降至约 `19.59%`，但拥挤横穿 `history_too_short` 仅下降约 `3.23%`、`3.47%`，仍不满足固定验收规则。
 - Serving 回归: 新 checkpoint 与阈值 `51.1550` 在拥挤横穿、低光隧道和白天人车混行上的 `ok_ratio` 分别约为 `50.98%`、`88.39%`、`66.63%`；输出 schema 与现有 serving 保持兼容。
+- Stream contract: 跨 session 自动 reset 后 track age 回到 `1`；重复/倒退 index 或 timestamp 在 tracker 更新前抛出 `FrameOrderError`，处理失败会自动清空 tracker 与流位置并允许重试。
+- Stream stability: 单 pipeline 连续运行 `5` 个 session、`2250` 帧，处理完整率 `100%`、拒绝/失败 `0`、吞吐 `133.92 FPS`、RSS 峰值增长 `0.94 MB`、GPU 峰值增长 `0.35 MB`、最大活跃轨迹 `10`。
 - Manual review packet: 已从 `mixkit_4401_crosswalk_crowd`、`mixkit_4442_times_square_sunny`、`mixkit_2026_dark_tunnel` 的预测 JSONL 导出 60 个核验样本；其中 `prediction_status` 为 `high_uncertainty` 的 20 个、`ok` 的 40 个，后续需要人工回填标签和备注。
 - Manual review sheet: 已生成 `outputs/diagnostics/manual_review_sheet.html`，可离线查看 60 个核验样本的历史轨迹和预测轨迹。
 - Manual review summary: 当前 `outputs/diagnostics/manual_review_summary.json` 为 `pending`，`reviewed_cases=0/60`、`invalid_label_count=0`；脚本链路已具备，等待人工回填后生成可信度统计。
@@ -79,6 +82,7 @@
 - `python scripts/build_derived_motion_pack.py --config configs/public_video_v2_bytetrack.yaml --dry-run`：检查并派生独立 ByteTrack 数据版本。
 - `python scripts/eval_scene_slices.py --config <config> --checkpoint <best.pt> --pack-config configs/public_video_v2.yaml --device auto`：分场景指标回归。
 - `python scripts/predict_from_frames.py --frames <frames.jsonl> --checkpoint <best.pt> --output <predictions.jsonl>`：统一推理输出。
+- `python scripts/run_stream_stability_test.py --config configs/stream_stability_public_v2_bytetrack.yaml`：重复 session 内存、吞吐与状态边界门禁。
 - `python scripts/export_manual_review_cases.py --predictions <predictions.jsonl> --limit 60 --per-session-limit 20 --per-reason-limit 20`：导出人工核验样本清单。
 - `python scripts/render_manual_review_sheet.py --cases-json outputs/diagnostics/manual_review_cases.json`：生成 HTML 可视化核验清单。
 - `python scripts/summarize_manual_review_results.py --review-csv outputs/diagnostics/manual_review_cases.csv`：汇总人工核验结果。
@@ -91,11 +95,11 @@
 2. 公开视频伪标签不等于人工真值；当前 60 条人工核验尚未回填。
 3. ByteTrack 数据版已经建立，但短轮微调收益有限，夜间 val FDE 小幅退化，旧 checkpoint 仍需保留为回退。
 4. 像素域轨迹没有相机标定，不应解释为真实世界米制轨迹。
-5. 服务接口已可离线推理，但仍需长视频性能、异常输入和资源占用验证。
+5. 当前稳定性门禁为单进程单摄像头流；多摄像头并发和更长持续运行仍需后续压测。
 
 ## 下一步优先级
 
-1. 将拥挤、低光和白天 serving 场景回归纳入机器可判定的验收门禁，并补异常输入与长视频性能测试。
+1. 为 checkpoint 增加版本注册、兼容性校验和回退策略，避免仅凭总体 FDE 覆盖历史主模型。
 2. 完成 60 条人工核验，重点复核白天混行中的局部 ID switch、夜间 val 退化和错误预测。
-3. 为 checkpoint 增加版本注册与回退策略，避免仅凭总体 FDE 覆盖历史主模型。
-4. 在 tracker、数据版本和服务门禁稳定后，再推进邻居交互、多假设输出和地面坐标评估。
+3. 补多摄像头并发与更长持续运行压测，并明确每路流的资源预算。
+4. 在工程门禁稳定后，再推进邻居交互、多假设输出和地面坐标评估。

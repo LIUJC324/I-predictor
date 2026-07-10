@@ -249,8 +249,12 @@ python scripts/train_motion_predictor.py --config configs/target_domain_finetune
 - `prediction_status`：`ok`、`history_too_short`、`track_too_young`、`large_bbox`、`velocity_jump` 或 `high_uncertainty`。
 - `quality_diagnostics`：置信度、track age、miss streak、bbox 面积比例、速度跳变、拥挤重叠 proxy。
 - prediction summary：总 track 数、`prediction_status_counts`、`ok_ratio` 和 `no_predict_ratio`。
+- `runtime_stats`：接收/处理/拒绝帧数、处理失败、session/order reset、累计预测数和最大活跃轨迹。
 
 下游系统应根据 `prediction_status` 判断是否使用预测结果，而不是盲目信任每条轨迹。
+
+每个实时摄像头或有序流应创建一个 `MotionPredictionPipeline` 实例。`session_id` 变化默认自动清空 tracker；重复或倒退的 frame index/timestamp 默认抛出 `FrameOrderError`，避免产生异常速度。可用 `frame_order_policy=reset` 支持摄像头计数器重启；处理异常后 pipeline 会清空不确定状态并允许安全重试。
+同一校验也用于 motion sample 构建，非法检测或非单调时间序列不会被静默写入训练伪标签。
 
 ## 文档入口
 
@@ -282,6 +286,7 @@ python scripts/train_motion_predictor.py --config configs/target_domain_finetune
 - `simple_iou` 继续保留为历史可复现 baseline；独立 `public_video_v2_bytetrack` 数据版已从冻结 frames 构建，共 `13662` 条样本，未覆盖历史包。
 - 6 epoch 短轮微调产出 `run_20260710_201437`：ByteTrack val FDE `23.03`（常速度 `69.91`），test FDE 从微调前 `12.99` 降至 `12.45`；夜间 val 切片小幅退化，暂保留旧 checkpoint 作为回退。
 - 新 checkpoint 的不确定度建议阈值为 `51.1550`，val 保留率约 `84.92%`；拥挤、低光和白天 serving 回归的 `ok_ratio` 分别约为 `50.98%`、`88.39%` 和 `66.63%`。
+- 流式稳定性门禁连续处理 5 个 session、2250 帧：拒绝/失败为 `0`，自动 reset `4` 次，吞吐 `133.92 FPS`，RSS/GPU 峰值增长约 `0.94/0.35 MB`，最大活跃轨迹 `10`。
 - serving 输出的 `quality_diagnostics` 已包含 `association_score`、`association_center_fallback`、`association_center_speed`、`association_scale_ratio` 和 `association_velocity_cosine`，可用于判断轨迹是否由 fallback 续接以及续接是否可信。
 - `export_manual_review_cases.py` 可从预测 JSONL 中按风险和场景多样性抽取人工核验样本，缓解公开视频伪标签缺少人工真值的问题；当前本地清单为 60 个样本。
 - `render_manual_review_sheet.py` 可把核验样本渲染成自包含 HTML，小图中蓝色为历史轨迹、红色为预测轨迹，并提供可选 source video 时间点链接，便于人工判断。

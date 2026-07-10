@@ -28,6 +28,8 @@ python scripts/predict_from_frames.py --frames outputs/smoke_tests/latest_frames
 
 正式验收运行 `python scripts/health_check.py --profile full --strict --device auto`。严格模式要求 ByteTrack 数据版本、候选 checkpoint 和 `serving_regression_public_v2_bytetrack.yaml` 三场景门禁全部可用；普通 `full` 允许缺失本地大资产时标记 skipped。
 
+修改 serving 状态管理时必须运行 `tests/test_serving_runtime.py`、`tests/test_serving_pipeline_lifecycle.py` 和 `run_stream_stability_test.py`。不要绕过 session/order 契约：每路有序流使用独立 pipeline，跨 session 默认 reset，乱序默认报错，异常处理后必须回到可重试的干净状态。
+
 涉及 tracker 鲁棒性时运行 `python scripts/run_tracker_ab.py --config configs/diagnostic_set.yaml`，只比较 tracker 变量，不重跑 YOLO；正式选择使用 `tune_tracker_lifecycle.py` 的固定规则。涉及 no-predict 时运行 `calibrate_uncertainty_threshold.py`。人工可信度证据通过 `export_manual_review_cases.py`、`render_manual_review_sheet.py` 和 `summarize_manual_review_results.py` 闭环；`manual_label` 必须使用允许标签，产物保存在 `outputs/`。
 
 新增 tracker 必须保持历史 baseline 可复现。`simple_iou` 的 center fallback 默认禁用；ByteTrack 依赖 `lap>=0.5.12`，必须按类别独立跟踪，避免人车 ID 互换。只有固定门禁通过后才能用于新数据版本；不要原地覆盖已经发布的数据包配置和指标。

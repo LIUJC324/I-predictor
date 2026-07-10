@@ -55,6 +55,18 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--byte-track-buffer", type=int, default=30)
     p.add_argument("--byte-track-match-threshold", type=float, default=0.80)
     p.add_argument("--byte-track-fuse-score", action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument(
+        "--session-transition-policy",
+        choices=("reset", "error"),
+        default="reset",
+        help="Reset tracker or reject when session_id changes.",
+    )
+    p.add_argument(
+        "--frame-order-policy",
+        choices=("error", "reset"),
+        default="error",
+        help="Reject non-monotonic frames or reset tracker for camera restarts.",
+    )
     return p.parse_args()
 
 
@@ -105,6 +117,8 @@ def main() -> None:
             byte_track_buffer=args.byte_track_buffer,
             byte_track_match_threshold=args.byte_track_match_threshold,
             byte_track_fuse_score=args.byte_track_fuse_score,
+            session_transition_policy=args.session_transition_policy,
+            frame_order_policy=args.frame_order_policy,
         )
     )
     args.output.resolve().parent.mkdir(parents=True, exist_ok=True)
@@ -113,7 +127,6 @@ def main() -> None:
     track_ids: set[str] = set()
     with args.output.resolve().open("w", encoding="utf-8") as fp:
         for session_id, session_frames in frames_by_session.items():
-            pipeline.reset()
             for frame in session_frames:
                 predictions = pipeline.update(frame)
                 for prediction in predictions:
@@ -155,6 +168,9 @@ def main() -> None:
                 "byte_track_buffer": args.byte_track_buffer,
                 "byte_track_match_threshold": args.byte_track_match_threshold,
                 "byte_track_fuse_score": args.byte_track_fuse_score,
+                "session_transition_policy": args.session_transition_policy,
+                "frame_order_policy": args.frame_order_policy,
+                "runtime_stats": pipeline.runtime_stats(),
             },
             ensure_ascii=False,
             indent=2,

@@ -19,6 +19,7 @@ Current configs are intentionally limited to the active display and regression w
 - `target_domain_finetune_public_v2_bytetrack_session_split.yaml`: short finetune config for the versioned ByteTrack split.
 - `baseline_comparison_public_v2_bytetrack.yaml`: KITTI, historical target-domain, and ByteTrack-finetuned checkpoint comparison.
 - `serving_regression_public_v2_bytetrack.yaml`: fixed crowded, low-light, and daylight serving gates with calibrated uncertainty and minimum FPS.
+- `stream_stability_public_v2_bytetrack.yaml`: repeated-session RSS, GPU-memory, throughput, reset, and active-track stability gates.
 - `baseline_comparison_public_v2.yaml`: comparison template for public-video v2 validation.
 - `regression/kitti_eval_run_20260416_173002.yaml`: KITTI checkpoint regression eval config.
 

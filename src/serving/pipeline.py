@@ -11,6 +11,7 @@ import numpy as np
 from src.data.structures import FrameDetections, TrackObservation, TrajectoryPrediction
 from src.prediction.models import build_motion_predictor
 from src.serving.coordinates import HomographyProjector, normalize_coordinate_frame
+from src.serving.runtime import StreamLifecycle
 from src.tracking import build_track_manager
 
 
@@ -44,6 +45,8 @@ class PredictionPipelineConfig:
     byte_track_buffer: int = 30
     byte_track_match_threshold: float = 0.80
     byte_track_fuse_score: bool = True
+    session_transition_policy: str = "reset"
+    frame_order_policy: str = "error"
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
@@ -94,6 +97,10 @@ class MotionPredictionPipeline:
             byte_track_match_threshold=config.byte_track_match_threshold,
             byte_track_fuse_score=config.byte_track_fuse_score,
         )
+        self.lifecycle = StreamLifecycle(
+            session_transition_policy=config.session_transition_policy,
+            frame_order_policy=config.frame_order_policy,
+        )
         self.projector = (
             HomographyProjector.from_flat(config.homography_pixel_to_ground)
             if config.homography_pixel_to_ground is not None
@@ -104,16 +111,39 @@ class MotionPredictionPipeline:
 
     def reset(self) -> None:
         self.tracker.reset()
+        self.lifecycle.reset(manual=True)
+
+    def runtime_stats(self) -> dict[str, Any]:
+        return {
+            **self.lifecycle.snapshot(),
+            "tracker_type": self.config.tracker_type,
+            "session_transition_policy": self.config.session_transition_policy,
+            "frame_order_policy": self.config.frame_order_policy,
+        }
 
     def update(self, frame: FrameDetections) -> List[TrajectoryPrediction]:
-        self.tracker.update(frame)
-        predictions: List[TrajectoryPrediction] = []
-        with self.torch.no_grad():
-            for track in self.tracker.active_tracks().values():
-                history = track.recent_observations()
-                if not history:
-                    continue
-                predictions.append(self._predict_track(history))
+        decision = self.lifecycle.observe(frame)
+        if decision.reset_tracker:
+            self.tracker.reset()
+        try:
+            self.tracker.update(frame)
+            active_tracks = self.tracker.active_tracks()
+            predictions: List[TrajectoryPrediction] = []
+            with self.torch.no_grad():
+                for track in active_tracks.values():
+                    history = track.recent_observations()
+                    if not history:
+                        continue
+                    predictions.append(self._predict_track(history))
+        except Exception:
+            self.lifecycle.record_processing_failure()
+            self.tracker.reset()
+            self.lifecycle.reset(manual=False)
+            raise
+        self.lifecycle.record_processed(
+            predictions=len(predictions),
+            active_tracks=len(active_tracks),
+        )
         return predictions
 
     def _predict_track(self, history: List[TrackObservation]) -> TrajectoryPrediction:
@@ -203,6 +233,7 @@ class MotionPredictionPipeline:
             "frame_timestamp": float(last.frame_timestamp),
             "device_note": self.device_note,
             "tracker_type": self.config.tracker_type,
+            "session_id": self.lifecycle.current_session_id,
         }
 
     @staticmethod

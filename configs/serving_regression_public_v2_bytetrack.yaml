@@ -34,6 +34,7 @@ scenarios:
     min_ok_ratio: 0.45
     max_no_predict_ratio: 0.55
     min_processing_fps: 10.0
+    max_active_tracks: 250
 
   - id: dark_tunnel
     frames: datasets/motion_samples/public_video_v2_bytetrack/clips/mixkit_2026_dark_tunnel/frames.jsonl
@@ -41,6 +42,7 @@ scenarios:
     min_ok_ratio: 0.85
     max_no_predict_ratio: 0.20
     min_processing_fps: 10.0
+    max_active_tracks: 50
 
   - id: sunny_crowded
     frames: datasets/motion_samples/public_video_v2_bytetrack/clips/mixkit_4442_times_square_sunny/frames.jsonl
@@ -48,3 +50,4 @@ scenarios:
     min_ok_ratio: 0.60
     max_no_predict_ratio: 0.40
     min_processing_fps: 10.0
+    max_active_tracks: 250

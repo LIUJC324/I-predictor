@@ -28,11 +28,21 @@ class ServingRegressionSuiteTest(unittest.TestCase):
         rows = [_row("ok"), _row("ok"), _row("history_too_short")]
         summary = {
             "num_predictions": 3,
+            "num_frames": 3,
             "ok_ratio": 2.0 / 3.0,
             "no_predict_ratio": 1.0 / 3.0,
             "coordinate_frame": "pixel",
             "tracker_type": "byte_track",
             "processing_fps": 30.0,
+            "runtime_stats": {
+                "frames_received": 3,
+                "frames_processed": 3,
+                "frames_rejected": 0,
+                "processing_failures": 0,
+                "session_resets": 0,
+                "order_resets": 0,
+                "max_active_tracks": 2,
+            },
         }
         scenario = {
             "id": "crowded",
@@ -40,6 +50,7 @@ class ServingRegressionSuiteTest(unittest.TestCase):
             "min_ok_ratio": 0.5,
             "max_no_predict_ratio": 0.5,
             "min_processing_fps": 20.0,
+            "max_active_tracks": 10,
         }
 
         result = evaluate_scenario(
@@ -61,11 +72,21 @@ class ServingRegressionSuiteTest(unittest.TestCase):
         rows = [_row("ok", future_steps=4), bad_non_ok]
         summary = {
             "num_predictions": 2,
+            "num_frames": 2,
             "ok_ratio": 0.5,
             "no_predict_ratio": 0.5,
             "coordinate_frame": "pixel",
             "tracker_type": "byte_track",
             "processing_fps": 10.0,
+            "runtime_stats": {
+                "frames_received": 2,
+                "frames_processed": 1,
+                "frames_rejected": 1,
+                "processing_failures": 1,
+                "session_resets": 0,
+                "order_resets": 1,
+                "max_active_tracks": 20,
+            },
         }
         scenario = {
             "id": "low_light",
@@ -73,6 +94,7 @@ class ServingRegressionSuiteTest(unittest.TestCase):
             "min_ok_ratio": 0.6,
             "max_no_predict_ratio": 0.4,
             "min_processing_fps": 20.0,
+            "max_active_tracks": 10,
         }
 
         result = evaluate_scenario(
@@ -91,6 +113,9 @@ class ServingRegressionSuiteTest(unittest.TestCase):
         self.assertTrue(any("non-ok" in item for item in result["failures"]))
         self.assertTrue(any("tracker_is_byte_track" in item for item in result["failures"]))
         self.assertTrue(any("min_processing_fps" in item for item in result["failures"]))
+        self.assertTrue(any("frames_rejected" in item for item in result["failures"]))
+        self.assertTrue(any("processing_failures" in item for item in result["failures"]))
+        self.assertTrue(any("max_active_tracks" in item for item in result["failures"]))
 
 
 if __name__ == "__main__":

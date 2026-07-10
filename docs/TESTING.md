@@ -32,6 +32,15 @@ python scripts/run_serving_regression_suite.py --config configs/serving_regressi
 
 serving 报告会检查三场景的 `ok_ratio`、`no_predict_ratio`、端到端 FPS、坐标系、未来步数、no-predict 空轨迹语义和质量字段完整性。
 
+流式生命周期与持续运行：
+
+```powershell
+python -m unittest tests.test_serving_runtime tests.test_serving_pipeline_lifecycle
+python scripts/run_stream_stability_test.py --config configs/stream_stability_public_v2_bytetrack.yaml
+```
+
+检查 session 变化是否自动 reset、乱序帧是否在 tracker 前拒绝、处理失败后是否可重试；稳定性报告要求全部帧处理、拒绝/失败为 0，并满足 RSS/GPU 增长、FPS 和最大活跃轨迹门禁。
+
 完整回归会额外运行 artifact audit 和 baseline comparison。
 Windows 多 Python 环境下，若默认 `python` 缺少 PyTorch，请使用 `py -3.11 scripts/health_check.py --profile full --device auto`。
 
@@ -176,6 +185,7 @@ python scripts/split_motion_samples.py `
 ```
 
 检查 `manifest.json` 中 `source_pack.config_sha256`、每段 `frames_sha256`、`tracker_type=byte_track` 和 split 类别分布。目标目录不得等于或位于源目录之下。
+`build_samples()` 会按 session 复用同一输入契约；重复/倒退的 frame index 或 timestamp、非法 bbox 和非有限数值必须直接报错，不得生成异常速度伪标签。
 
 ## 7. 统一预测输出
 
