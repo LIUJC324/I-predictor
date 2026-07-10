@@ -15,6 +15,7 @@ Run scripts from the repository root.
 - `run_baseline_comparison.py`: compare model metrics with constant-velocity baseline.
 - `run_tracker_ab.py`: compare `simple_iou`, `sort_like`, and `byte_track` on existing diagnostic `frames.jsonl`.
 - `tune_tracker_lifecycle.py`: compare fixed tracker candidates and serving status counts; use repeated `--candidate` for incremental runs.
+- `run_serving_regression_suite.py`: execute fixed serving scenarios and fail on schema, status-ratio, future-semantics, or FPS regressions.
 - `eval_scene_slices.py`: report ADE/FDE by class, session, scene tag, and quality slice.
 - `render_diagnostic_ab_videos.py`: render history, constant velocity, KITTI checkpoint, and target-domain checkpoint into one A/B video.
 
@@ -30,6 +31,7 @@ Run scripts from the repository root.
 - `merge_motion_samples_jsonl.py`: merge multiple sample JSONL files.
 - `split_motion_samples.py`: split sample JSONL by session into train/val/test files.
 - `build_public_video_pack.py`: build a YAML-defined public-video pseudo-label pack such as `public_video_v2`, including per-clip `diagnostics.json`.
+- `build_derived_motion_pack.py`: create a versioned tracker-derived pack from frozen `frames.jsonl`, with source hashes and overwrite protection.
 
 ## Training, Evaluation, And Display
 

@@ -220,6 +220,8 @@ class MotionPredictionPipeline:
             "association_center_speed": float(quality.get("association_center_speed", 0.0)),
             "association_scale_ratio": float(quality.get("association_scale_ratio", 1.0)),
             "association_velocity_cosine": float(quality.get("association_velocity_cosine", 1.0)),
+            "tracker_is_sort_like": float(quality.get("tracker_is_sort_like", 0.0)),
+            "tracker_is_byte_track": float(quality.get("tracker_is_byte_track", 0.0)),
         }
 
     def _encode_history_states(self, history: List[TrackObservation]) -> tuple[Any, Optional[tuple[float, float, float]]]:

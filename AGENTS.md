@@ -26,9 +26,13 @@ python scripts/predict_from_frames.py --frames outputs/smoke_tests/latest_frames
 
 修改数据转换、tracker、dataset、模型 forward 或 serving 接口后，至少运行 `python scripts/health_check.py --profile core`。涉及 checkpoint、诊断集或指标结论时，运行 `python scripts/health_check.py --profile full --device auto`。正式训练前优先使用 `scripts/split_motion_samples.py` 做 session 级 train/val/test 划分，避免轨迹泄漏。所有新实验结果写入 `outputs/`，不要写入源码目录。
 
+正式验收运行 `python scripts/health_check.py --profile full --strict --device auto`。严格模式要求 ByteTrack 数据版本、候选 checkpoint 和 `serving_regression_public_v2_bytetrack.yaml` 三场景门禁全部可用；普通 `full` 允许缺失本地大资产时标记 skipped。
+
 涉及 tracker 鲁棒性时运行 `python scripts/run_tracker_ab.py --config configs/diagnostic_set.yaml`，只比较 tracker 变量，不重跑 YOLO；正式选择使用 `tune_tracker_lifecycle.py` 的固定规则。涉及 no-predict 时运行 `calibrate_uncertainty_threshold.py`。人工可信度证据通过 `export_manual_review_cases.py`、`render_manual_review_sheet.py` 和 `summarize_manual_review_results.py` 闭环；`manual_label` 必须使用允许标签，产物保存在 `outputs/`。
 
 新增 tracker 必须保持历史 baseline 可复现。`simple_iou` 的 center fallback 默认禁用；ByteTrack 依赖 `lap>=0.5.12`，必须按类别独立跟踪，避免人车 ID 互换。只有固定门禁通过后才能用于新数据版本；不要原地覆盖已经发布的数据包配置和指标。
+
+从冻结 frames 派生 tracker 数据版本时使用 `build_derived_motion_pack.py`；recipe 必须单独指定源/目标根目录，manifest 要保留源配置和 frames 哈希。划分仍使用源 pack 的 `usage`，避免 session 泄漏。
 
 涉及公开视频数据扩展时，优先修改 `configs/public_video_v2.yaml`，每段视频必须包含 `source_page`、`download_url`、`usage` 和 `scene_tags`。构建前先运行 `python scripts/build_public_video_pack.py --config configs/public_video_v2.yaml --dry-run`，确认命令和 license 记录无误。
 

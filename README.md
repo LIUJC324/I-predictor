@@ -72,6 +72,13 @@ python scripts/health_check.py --profile core
 python scripts/health_check.py --profile full --device auto
 ```
 
+正式验收使用严格模式；它会要求版本化 ByteTrack 数据、候选 checkpoint 和三场景 serving 门禁资产全部存在：
+
+```powershell
+python scripts/health_check.py --profile full --strict --device auto
+python scripts/run_serving_regression_suite.py --config configs/serving_regression_public_v2_bytetrack.yaml
+```
+
 如果本机 `python` 不是带有 PyTorch 的解释器，可改用：
 
 ```powershell
@@ -215,6 +222,19 @@ python scripts/split_motion_samples.py `
 `public_video_v2` 固定 10 段 Mixkit 公开视频，其中 9 段进入 train/val/test，1 段作为 `qualitative_only` 保留。每段都显式记录 `source_page`、license、`scene_tags` 和 `usage`；该包仍是 YOLO 伪标签，不视为人工真值。
 构建后每段 clip 会写出 `diagnostics.json`，记录样本数、类别分布、track 数、短轨迹比例、最大 bbox 占比和速度跳变。
 
+从冻结的 v2 frames 构建独立 ByteTrack 数据版本，不重跑 YOLO：
+
+```powershell
+python scripts/build_derived_motion_pack.py --config configs/public_video_v2_bytetrack.yaml
+python scripts/split_motion_samples.py `
+  --input datasets\motion_samples\public_video_v2_bytetrack\merged_motion_samples.jsonl `
+  --output-dir datasets\motion_samples\public_video_v2_bytetrack\splits `
+  --pack-config configs\public_video_v2.yaml
+python scripts/train_motion_predictor.py --config configs/target_domain_finetune_public_v2_bytetrack_session_split.yaml
+```
+
+派生 manifest 会记录源配置及 frames 的 SHA-256、tracker 参数、逐 clip 诊断和样本数；脚本拒绝在源目录内原地重建。当前数据版包含 train `10649`、val `975`、test `2038` 条样本。
+
 ## Tracker 与输出语义
 
 `tracker_type` 支持：
@@ -259,7 +279,9 @@ python scripts/split_motion_samples.py `
 - 加入速度和尺度门控后，`simple_iou_center_120_gated_strict` 能把 velocity jump 恶化压到 `0%`，但 ID switch proxy 仍恶化约 `25.43%`，仍不满足固定验收规则。
 - 加入运动方向一致性后，`simple_iou_center_120_motion_consistent` 的 ID switch proxy 恶化降至约 `16.49%`，但拥挤横穿 `history_too_short` 只下降约 `3.23%`，仍不满足固定验收规则。
 - 2026-07-10 的类别隔离 ByteTrack 复验通过固定规则：拥挤 `history_too_short` 下降约 `56.64%`，总样本增加约 `4.47%`，velocity jump 下降约 `31.25%`，ID switch proxy 下降约 `53.61%`。
-- `simple_iou` 继续保留为历史可复现 baseline；public-v2 生成配置不原地覆盖，下一版数据包将使用 `byte_track` 重新生成样本并单独训练评估。
+- `simple_iou` 继续保留为历史可复现 baseline；独立 `public_video_v2_bytetrack` 数据版已从冻结 frames 构建，共 `13662` 条样本，未覆盖历史包。
+- 6 epoch 短轮微调产出 `run_20260710_201437`：ByteTrack val FDE `23.03`（常速度 `69.91`），test FDE 从微调前 `12.99` 降至 `12.45`；夜间 val 切片小幅退化，暂保留旧 checkpoint 作为回退。
+- 新 checkpoint 的不确定度建议阈值为 `51.1550`，val 保留率约 `84.92%`；拥挤、低光和白天 serving 回归的 `ok_ratio` 分别约为 `50.98%`、`88.39%` 和 `66.63%`。
 - serving 输出的 `quality_diagnostics` 已包含 `association_score`、`association_center_fallback`、`association_center_speed`、`association_scale_ratio` 和 `association_velocity_cosine`，可用于判断轨迹是否由 fallback 续接以及续接是否可信。
 - `export_manual_review_cases.py` 可从预测 JSONL 中按风险和场景多样性抽取人工核验样本，缓解公开视频伪标签缺少人工真值的问题；当前本地清单为 60 个样本。
 - `render_manual_review_sheet.py` 可把核验样本渲染成自包含 HTML，小图中蓝色为历史轨迹、红色为预测轨迹，并提供可选 source video 时间点链接，便于人工判断。

@@ -31,13 +31,13 @@ python scripts/health_check.py --profile core
 - `configs/public_video_v2.yaml` 固定 10 段 Mixkit 公开视频的来源、license、用途和场景标签，其中 9 段进入 train/val/test，1 段保留为 `qualitative_only`。
 - `scripts/build_public_video_pack.py` 可按配置构建下一版公开伪标签包。
 
-下一步优先：
+当前结果：
 
-1. 保留 `public_video_v2` 作为 `simple_iou` 历史数据版本。
-2. 从既有 frames 构建独立 ByteTrack 数据版本，重新生成 motion samples、session split 和 manifest。
-3. 用新数据版本做短轮目标域训练，并与历史 checkpoint 分开记录。
-4. 持续输出白天、夜间、拥挤、近景大框、短轨迹和低置信度切片指标。
-5. 每个 checkpoint 记录数据域、坐标系、tracker、样本数、配置、指标和命令。
+1. `public_video_v2` 已冻结为 `simple_iou` 历史版本。
+2. `public_video_v2_bytetrack` 已从既有 frames 派生，manifest 记录源配置、frames 哈希和 tracker 参数。
+3. 新 split 为 train `10649`、val `975`、test `2038`，val/test 均覆盖 `car` 与 `person`。
+4. 6 epoch 短轮微调在 test FDE 上改善约 `4.17%`，但夜间 val 小幅退化，因此保留双 checkpoint 回退。
+5. 后续继续记录数据域、坐标系、tracker、样本数、配置、指标和命令。
 
 验收：
 

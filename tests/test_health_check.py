@@ -72,6 +72,29 @@ class HealthCheckTest(unittest.TestCase):
         self.assertEqual(result["status"], "failed")
         self.assertIn("ckpt", result["json_report_failures"])
 
+    def test_serving_regression_check_runs_fixed_bytetrack_suite(self) -> None:
+        health_check = load_health_check_module()
+        with patch.object(
+            health_check,
+            "run_subprocess",
+            return_value={"name": "serving_regression", "status": "ok", "returncode": 0},
+        ) as run:
+            result = health_check.serving_regression_check("cuda")
+
+        self.assertEqual(result["status"], "ok")
+        command = run.call_args.args[1]
+        self.assertIn("run_serving_regression_suite.py", command[1])
+        self.assertIn("serving_regression_public_v2_bytetrack.yaml", command[3])
+        self.assertEqual(command[-1], "cuda")
+
+    def test_serving_regression_assets_include_versioned_data_and_checkpoint(self) -> None:
+        health_check = load_health_check_module()
+
+        paths = [str(path) for path in health_check.required_paths_for_serving_regression()]
+
+        self.assertTrue(any("public_video_v2_bytetrack" in path for path in paths))
+        self.assertTrue(any("run_20260710_201437" in path for path in paths))
+
 
 if __name__ == "__main__":
     unittest.main()

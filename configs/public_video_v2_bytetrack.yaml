@@ -1,0 +1,19 @@
+# ByteTrack-derived data version built from the frozen public_video_v2 frames.
+# This recipe never reruns YOLO and never overwrites the historical source pack.
+# Build:
+#   python scripts/build_derived_motion_pack.py --config configs/public_video_v2_bytetrack.yaml
+# Split:
+#   python scripts/split_motion_samples.py --input datasets/motion_samples/public_video_v2_bytetrack/merged_motion_samples.jsonl --output-dir datasets/motion_samples/public_video_v2_bytetrack/splits --pack-config configs/public_video_v2.yaml
+derived_pack:
+  name: public_video_v2_bytetrack
+  source_pack_config: configs/public_video_v2.yaml
+  source_root: datasets/motion_samples/public_video_v2
+  output_root: datasets/motion_samples/public_video_v2_bytetrack
+  tracker_type: byte_track
+  byte_track_frame_rate: 30
+  byte_track_high_threshold: 0.25
+  byte_track_low_threshold: 0.10
+  byte_track_new_track_threshold: 0.25
+  byte_track_buffer: 30
+  byte_track_match_threshold: 0.80
+  byte_track_fuse_score: true

@@ -1,0 +1,50 @@
+# Fixed serving gate for the ByteTrack-derived checkpoint and calibrated threshold.
+suite:
+  checkpoint: outputs/train_runs/run_20260710_201437/best.pt
+  output_dir: outputs/diagnostics/serving_regression_public_v2_bytetrack
+  device: auto
+  tracker_type: byte_track
+  coordinate_frame: pixel
+  history_size: 8
+  future_steps: 5
+  min_track_age: 8
+  max_mean_uncertainty: 51.15500679016113
+  byte_track_frame_rate: 30
+  byte_track_high_threshold: 0.25
+  byte_track_low_threshold: 0.10
+  byte_track_new_track_threshold: 0.25
+  byte_track_buffer: 30
+  byte_track_match_threshold: 0.80
+  byte_track_fuse_score: true
+  required_quality_fields:
+    - confidence
+    - track_age
+    - miss_streak
+    - bbox_area_ratio
+    - velocity_jump
+    - crowding_overlap
+    - association_score
+    - tracker_is_sort_like
+    - tracker_is_byte_track
+
+scenarios:
+  - id: crowded_crosswalk
+    frames: datasets/motion_samples/public_video_v2_bytetrack/clips/mixkit_4401_crosswalk_crowd/frames.jsonl
+    min_predictions: 1500
+    min_ok_ratio: 0.45
+    max_no_predict_ratio: 0.55
+    min_processing_fps: 10.0
+
+  - id: dark_tunnel
+    frames: datasets/motion_samples/public_video_v2_bytetrack/clips/mixkit_2026_dark_tunnel/frames.jsonl
+    min_predictions: 400
+    min_ok_ratio: 0.85
+    max_no_predict_ratio: 0.20
+    min_processing_fps: 10.0
+
+  - id: sunny_crowded
+    frames: datasets/motion_samples/public_video_v2_bytetrack/clips/mixkit_4442_times_square_sunny/frames.jsonl
+    min_predictions: 2500
+    min_ok_ratio: 0.60
+    max_no_predict_ratio: 0.40
+    min_processing_fps: 10.0

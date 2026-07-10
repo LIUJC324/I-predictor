@@ -1,0 +1,97 @@
+from __future__ import annotations
+
+import unittest
+
+from scripts.run_serving_regression_suite import evaluate_scenario
+
+
+def _row(status: str, *, future_steps: int = 5, include_tracker_flag: bool = True):
+    quality = {
+        "track_age": 8.0,
+        "miss_streak": 0.0,
+        "bbox_area_ratio": 0.01,
+        "velocity_jump": 0.0,
+    }
+    if include_tracker_flag:
+        quality["tracker_is_byte_track"] = 1.0
+    return {
+        "coordinate_frame": "pixel",
+        "prediction_status": status,
+        "future_points": [[float(index), 0.0] for index in range(future_steps)] if status == "ok" else [],
+        "quality_diagnostics": quality,
+        "metadata": {"tracker_type": "byte_track"},
+    }
+
+
+class ServingRegressionSuiteTest(unittest.TestCase):
+    def test_accepts_schema_complete_scenario_with_ratios_inside_gate(self) -> None:
+        rows = [_row("ok"), _row("ok"), _row("history_too_short")]
+        summary = {
+            "num_predictions": 3,
+            "ok_ratio": 2.0 / 3.0,
+            "no_predict_ratio": 1.0 / 3.0,
+            "coordinate_frame": "pixel",
+            "tracker_type": "byte_track",
+            "processing_fps": 30.0,
+        }
+        scenario = {
+            "id": "crowded",
+            "min_predictions": 3,
+            "min_ok_ratio": 0.5,
+            "max_no_predict_ratio": 0.5,
+            "min_processing_fps": 20.0,
+        }
+
+        result = evaluate_scenario(
+            scenario=scenario,
+            summary=summary,
+            rows=rows,
+            required_quality_fields=["track_age", "tracker_is_byte_track"],
+            future_steps=5,
+            coordinate_frame="pixel",
+            tracker_type="byte_track",
+        )
+
+        self.assertEqual(result["status"], "pass")
+        self.assertEqual(result["failures"], [])
+
+    def test_rejects_missing_quality_fields_and_invalid_future_semantics(self) -> None:
+        bad_non_ok = _row("history_too_short", include_tracker_flag=False)
+        bad_non_ok["future_points"] = [[1.0, 1.0]]
+        rows = [_row("ok", future_steps=4), bad_non_ok]
+        summary = {
+            "num_predictions": 2,
+            "ok_ratio": 0.5,
+            "no_predict_ratio": 0.5,
+            "coordinate_frame": "pixel",
+            "tracker_type": "byte_track",
+            "processing_fps": 10.0,
+        }
+        scenario = {
+            "id": "low_light",
+            "min_predictions": 3,
+            "min_ok_ratio": 0.6,
+            "max_no_predict_ratio": 0.4,
+            "min_processing_fps": 20.0,
+        }
+
+        result = evaluate_scenario(
+            scenario=scenario,
+            summary=summary,
+            rows=rows,
+            required_quality_fields=["track_age", "tracker_is_byte_track"],
+            future_steps=5,
+            coordinate_frame="pixel",
+            tracker_type="byte_track",
+        )
+
+        self.assertEqual(result["status"], "fail")
+        self.assertTrue(any("min_predictions" in item for item in result["failures"]))
+        self.assertTrue(any("future_steps" in item for item in result["failures"]))
+        self.assertTrue(any("non-ok" in item for item in result["failures"]))
+        self.assertTrue(any("tracker_is_byte_track" in item for item in result["failures"]))
+        self.assertTrue(any("min_processing_fps" in item for item in result["failures"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

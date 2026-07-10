@@ -23,6 +23,15 @@ python scripts/health_check.py --profile core
 python scripts/health_check.py --profile full --device auto
 ```
 
+正式验收追加 `--strict`，并单独复现 serving 门禁：
+
+```powershell
+python scripts/health_check.py --profile full --strict --device auto
+python scripts/run_serving_regression_suite.py --config configs/serving_regression_public_v2_bytetrack.yaml
+```
+
+serving 报告会检查三场景的 `ok_ratio`、`no_predict_ratio`、端到端 FPS、坐标系、未来步数、no-predict 空轨迹语义和质量字段完整性。
+
 完整回归会额外运行 artifact audit 和 baseline comparison。
 Windows 多 Python 环境下，若默认 `python` 缺少 PyTorch，请使用 `py -3.11 scripts/health_check.py --profile full --device auto`。
 
@@ -154,6 +163,19 @@ public-v2 数据包构建后运行：
 ```powershell
 python scripts/run_baseline_comparison.py --config configs/baseline_comparison_public_v2.yaml --device auto
 ```
+
+从冻结 frames 派生 ByteTrack 数据版本并划分：
+
+```powershell
+python scripts/build_derived_motion_pack.py --config configs/public_video_v2_bytetrack.yaml --dry-run
+python scripts/build_derived_motion_pack.py --config configs/public_video_v2_bytetrack.yaml
+python scripts/split_motion_samples.py `
+  --input datasets\motion_samples\public_video_v2_bytetrack\merged_motion_samples.jsonl `
+  --output-dir datasets\motion_samples\public_video_v2_bytetrack\splits `
+  --pack-config configs\public_video_v2.yaml
+```
+
+检查 `manifest.json` 中 `source_pack.config_sha256`、每段 `frames_sha256`、`tracker_type=byte_track` 和 split 类别分布。目标目录不得等于或位于源目录之下。
 
 ## 7. 统一预测输出
 

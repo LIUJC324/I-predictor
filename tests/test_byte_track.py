@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from src.data.structures import DetectionObservation, FrameDetections
-from src.serving.pipeline import PredictionPipelineConfig
+from src.serving.pipeline import MotionPredictionPipeline, PredictionPipelineConfig
 from src.tracking import ByteTrackManager as PublicByteTrackManager
 from src.tracking.byte_track import ByteTrackManager
 from src.tracking.tracker import build_track_manager, normalize_tracker_type
@@ -270,6 +270,15 @@ class ByteTrackManagerTest(unittest.TestCase):
         for observation in second:
             if observation.track_id in first_classes:
                 self.assertEqual(observation.class_name, first_classes[observation.track_id])
+
+    def test_serving_quality_diagnostics_identifies_byte_track_backend(self) -> None:
+        tracker = ByteTrackManager(max_history=8)
+        observation = tracker.update(make_frame(0, 0.0, [20, 20, 50, 60]))[0]
+
+        diagnostics = MotionPredictionPipeline._quality_diagnostics(observation)
+
+        self.assertEqual(diagnostics["tracker_is_byte_track"], 1.0)
+        self.assertEqual(diagnostics["tracker_is_sort_like"], 0.0)
 
 
 if __name__ == "__main__":
