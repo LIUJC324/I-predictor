@@ -1,32 +1,33 @@
-# Configs Index
+# 配置索引
 
-Current configs are intentionally limited to the active display and regression workflow.
+当前配置只保留正在使用的训练、数据版本、回归和 serving 工作流；历史实验不应混入正式 profile。
 
-## Core
+## 核心配置
 
-- `default_motion_predictor.yaml`: minimal default training config.
-- `kitti_motion_predictor.yaml`: KITTI pixel-domain training config.
-- `target_domain_finetune.yaml`: current public-video target-domain finetune config.
-- `target_domain_finetune_session_split.yaml`: target-domain finetune config using explicit session-level train/val/test files.
-- `target_domain_finetune_public_v2_session_split.yaml`: next public-video v2 session split finetune config.
+- `checkpoint_registry.yaml`：版本化 checkpoint 哈希、模型/数据契约、生命周期、tracker 兼容性、不确定度默认值和 fallback profile。
+- `default_motion_predictor.yaml`：最小默认训练配置。
+- `kitti_motion_predictor.yaml`：KITTI 像素域训练配置。
+- `target_domain_finetune.yaml`：历史公开视频目标域微调配置。
+- `target_domain_finetune_session_split.yaml`：显式 session 级 train/val/test 的目标域配置。
+- `target_domain_finetune_public_v2_session_split.yaml`：public-video v2 session split 微调配置。
 
-## Diagnostics And Regression
+## 诊断与回归
 
-- `diagnostic_set.yaml`: fixed public-video diagnostic clips, filters, checkpoints, and output paths.
-- `baseline_comparison.yaml`: fixed model-vs-constant-velocity comparison runs.
-- `public_video_v2.yaml`: configured Mixkit public-video v2 pack with source pages, usage roles, and scene tags.
-- `public_video_v2_bytetrack.yaml`: derived-data recipe that rebuilds samples from frozen v2 frames with class-aware ByteTrack.
-- `target_domain_finetune_public_v2_bytetrack_session_split.yaml`: short finetune config for the versioned ByteTrack split.
-- `baseline_comparison_public_v2_bytetrack.yaml`: KITTI, historical target-domain, and ByteTrack-finetuned checkpoint comparison.
-- `serving_regression_public_v2_bytetrack.yaml`: fixed crowded, low-light, and daylight serving gates with calibrated uncertainty and minimum FPS.
-- `stream_stability_public_v2_bytetrack.yaml`: repeated-session RSS, GPU-memory, throughput, reset, and active-track stability gates.
-- `baseline_comparison_public_v2.yaml`: comparison template for public-video v2 validation.
-- `regression/kitti_eval_run_20260416_173002.yaml`: KITTI checkpoint regression eval config.
+- `diagnostic_set.yaml`：固定公开视频诊断片段、过滤器、checkpoint 和输出路径。
+- `baseline_comparison.yaml`：模型与常速度 baseline 的固定比较。
+- `public_video_v2.yaml`：包含来源、用途和场景标签的 Mixkit public-video v2 数据包配置。
+- `public_video_v2_bytetrack.yaml`：从冻结 v2 frames 用类别隔离 ByteTrack 重建样本的数据版本 recipe。
+- `target_domain_finetune_public_v2_bytetrack_session_split.yaml`：版本化 ByteTrack split 的短轮微调配置。
+- `baseline_comparison_public_v2_bytetrack.yaml`：KITTI、历史目标域和 ByteTrack 微调权重对比。
+- `serving_regression_public_v2_bytetrack.yaml`：通过正式 ByteTrack profile 解析的拥挤、低光和白天 serving 门禁。
+- `stream_stability_public_v2_bytetrack.yaml`：重复 session 的 RSS、GPU、吞吐、reset、活跃轨迹和 checkpoint 身份门禁。
+- `baseline_comparison_public_v2.yaml`：public-video v2 验证集比较模板。
+- `regression/kitti_eval_run_20260416_173002.yaml`：KITTI checkpoint 回归配置。
 
-Use `scripts/run_tracker_ab.py --config configs/diagnostic_set.yaml` for tracker A/B. Keep `simple_iou` as the historical baseline; the class-aware `byte_track` backend passed the public-v2 fixed gate and should be used through a new versioned data recipe rather than by overwriting old pack metadata.
+运行 `scripts/run_tracker_ab.py --config configs/diagnostic_set.yaml` 做 tracker A/B。`simple_iou` 保留为历史 baseline；类别隔离 `byte_track` 已通过 public-v2 固定门禁，新实验应派生独立数据版本，不能覆盖旧包元数据。
 
-## Examples
+## 示例
 
-- `yolo_field_mapping.example.json`: example field mapping for arbitrary YOLO JSON/JSONL outputs.
+- `yolo_field_mapping.example.json`：任意 YOLO JSON/JSONL 输出的字段映射示例。
 
-Historical AV2, MOT17, and multi-run KITTI ablation configs were removed to keep the repository focused on the current Dachuang demo workflow.
+历史 AV2、MOT17 和多轮 KITTI 消融配置已移除，避免过期实验干扰当前完整训练、评估与 serving 主线。

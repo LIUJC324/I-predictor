@@ -104,6 +104,40 @@ def full_assets_available() -> tuple[bool, List[str]]:
     return not missing, missing
 
 
+def required_paths_for_checkpoint_registry() -> List[Path]:
+    return [
+        PROJECT_ROOT / "configs" / "checkpoint_registry.yaml",
+        PROJECT_ROOT / "outputs" / "train_runs" / "run_20260420_234823" / "best.pt",
+        PROJECT_ROOT / "outputs" / "train_runs" / "run_20260624_010107" / "best.pt",
+        PROJECT_ROOT / "outputs" / "train_runs" / "run_20260710_201437" / "best.pt",
+    ]
+
+
+def checkpoint_registry_assets_available() -> tuple[bool, List[str]]:
+    missing = [
+        str(path.relative_to(PROJECT_ROOT))
+        for path in required_paths_for_checkpoint_registry()
+        if not path.exists()
+    ]
+    return not missing, missing
+
+
+def checkpoint_registry_check() -> Dict[str, Any]:
+    return run_subprocess(
+        "checkpoint_registry",
+        [
+            sys.executable,
+            str(PROJECT_ROOT / "scripts" / "audit_checkpoint_registry.py"),
+            "--registry",
+            str(PROJECT_ROOT / "configs" / "checkpoint_registry.yaml"),
+            "--output-json",
+            str(PROJECT_ROOT / "outputs" / "diagnostics" / "checkpoint_registry_audit.json"),
+            "--output-md",
+            str(PROJECT_ROOT / "outputs" / "diagnostics" / "checkpoint_registry_audit.md"),
+        ],
+    )
+
+
 def required_paths_for_serving_regression() -> List[Path]:
     data_root = PROJECT_ROOT / "datasets" / "motion_samples" / "public_video_v2_bytetrack"
     return [
@@ -189,6 +223,27 @@ def main() -> None:
     checks.append(run_subprocess("smoke_test_pipeline", [sys.executable, str(PROJECT_ROOT / "scripts" / "smoke_test_pipeline.py")]))
 
     if args.profile == "full":
+        registry_available, registry_missing = checkpoint_registry_assets_available()
+        if registry_available:
+            registry_report = (
+                PROJECT_ROOT / "outputs" / "diagnostics" / "checkpoint_registry_audit.json"
+            )
+            checks.append(
+                apply_json_report_status(
+                    checkpoint_registry_check(),
+                    registry_report,
+                )
+            )
+        else:
+            status = "failed" if args.strict else "skipped"
+            checks.append(
+                {
+                    "name": "checkpoint_registry_assets",
+                    "status": status,
+                    "missing": registry_missing,
+                }
+            )
+
         available, missing = full_assets_available()
         if available:
             artifact_json = PROJECT_ROOT / "outputs" / "diagnostics" / "artifact_audit.json"

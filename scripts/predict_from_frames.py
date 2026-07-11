@@ -13,16 +13,40 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from scripts.build_motion_prediction_dataset import group_by_session, load_frames  # noqa: E402
+from src.prediction import RuntimeCheckpointSelection, resolve_runtime_checkpoint  # noqa: E402
 from src.serving import MotionPredictionPipeline, PredictionPipelineConfig  # noqa: E402
+
+
+CheckpointSelection = RuntimeCheckpointSelection
 
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--frames", type=Path, required=True, help="Input FrameDetections JSONL.")
-    p.add_argument("--checkpoint", type=Path, required=True, help="Model checkpoint best.pt or last.pt.")
+    checkpoint_group = p.add_mutually_exclusive_group(required=True)
+    checkpoint_group.add_argument(
+        "--checkpoint",
+        type=Path,
+        help="Direct best.pt/last.pt path; registry profiles are preferred for serving.",
+    )
+    checkpoint_group.add_argument(
+        "--checkpoint-profile",
+        type=str,
+        help="Verified profile id from --checkpoint-registry.",
+    )
+    p.add_argument(
+        "--checkpoint-registry",
+        type=Path,
+        default=PROJECT_ROOT / "configs" / "checkpoint_registry.yaml",
+    )
     p.add_argument("--output", type=Path, required=True, help="Output prediction JSONL.")
     p.add_argument("--device", type=str, default="auto")
-    p.add_argument("--tracker-type", choices=("simple_iou", "sort_like", "byte_track"), default="simple_iou")
+    p.add_argument(
+        "--tracker-type",
+        choices=("simple_iou", "sort_like", "byte_track"),
+        default=None,
+        help="Defaults to profile tracker or simple_iou for a direct checkpoint.",
+    )
     p.add_argument("--tracker-iou-threshold", type=float, default=0.3)
     p.add_argument("--max-missed-frames", type=int, default=6)
     p.add_argument("--history-size", type=int, default=8)
@@ -39,7 +63,12 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Comma-separated 3x3 pixel-to-ground homography, required for --coordinate-frame ground_plane.",
     )
-    p.add_argument("--max-mean-uncertainty", type=float, default=0.0)
+    p.add_argument(
+        "--max-mean-uncertainty",
+        type=float,
+        default=None,
+        help="Defaults to the selected registry checkpoint threshold; direct paths default to 0.",
+    )
     p.add_argument("--sort-second-stage-iou", type=float, default=0.15)
     p.add_argument("--sort-high-confidence", type=float, default=0.5)
     p.add_argument("--sort-max-center-distance", type=float, default=180.0)
@@ -70,6 +99,18 @@ def parse_args() -> argparse.Namespace:
     return p.parse_args()
 
 
+def resolve_checkpoint_selection(args: argparse.Namespace) -> CheckpointSelection:
+    return resolve_runtime_checkpoint(
+        project_root=PROJECT_ROOT,
+        checkpoint=args.checkpoint,
+        checkpoint_profile=args.checkpoint_profile,
+        checkpoint_registry=args.checkpoint_registry,
+        tracker_type=args.tracker_type,
+        coordinate_frame=str(args.coordinate_frame),
+        max_mean_uncertainty=args.max_mean_uncertainty,
+    )
+
+
 def parse_homography(raw: str | None) -> list[float] | None:
     if raw is None or not raw.strip():
         return None
@@ -81,6 +122,7 @@ def parse_homography(raw: str | None) -> list[float] | None:
 
 def main() -> None:
     args = parse_args()
+    selection = resolve_checkpoint_selection(args)
     frames = load_frames(
         args.frames.resolve(),
         min_confidence=args.min_confidence,
@@ -90,9 +132,9 @@ def main() -> None:
     frames_by_session = group_by_session(frames)
     pipeline = MotionPredictionPipeline(
         PredictionPipelineConfig(
-            checkpoint_path=args.checkpoint.resolve(),
+            checkpoint_path=selection.path,
             device=args.device,
-            tracker_type=args.tracker_type,
+            tracker_type=selection.tracker_type,
             tracker_iou_threshold=args.tracker_iou_threshold,
             max_missed_frames=args.max_missed_frames,
             history_size=args.history_size,
@@ -101,7 +143,7 @@ def main() -> None:
             max_velocity_delta_norm=args.max_velocity_delta_norm,
             coordinate_frame=args.coordinate_frame,
             homography_pixel_to_ground=parse_homography(args.homography),
-            max_mean_uncertainty=args.max_mean_uncertainty,
+            max_mean_uncertainty=selection.max_mean_uncertainty,
             sort_second_stage_iou=args.sort_second_stage_iou,
             sort_high_confidence=args.sort_high_confidence,
             sort_max_center_distance=args.sort_max_center_distance,
@@ -145,7 +187,8 @@ def main() -> None:
         json.dumps(
             {
                 "frames": str(args.frames.resolve()),
-                "checkpoint": str(args.checkpoint.resolve()),
+                "checkpoint": str(selection.path),
+                "checkpoint_resolution": selection.resolution,
                 "output": str(args.output.resolve()),
                 "num_sessions": len(frames_by_session),
                 "num_frames": len(frames),
@@ -155,7 +198,8 @@ def main() -> None:
                 "ok_ratio": 0.0 if num_predictions == 0 else ok_count / num_predictions,
                 "no_predict_ratio": 0.0 if num_predictions == 0 else no_predict_count / num_predictions,
                 "coordinate_frame": args.coordinate_frame,
-                "tracker_type": args.tracker_type,
+                "tracker_type": selection.tracker_type,
+                "max_mean_uncertainty": selection.max_mean_uncertainty,
                 "center_fallback_distance": args.center_fallback_distance,
                 "center_fallback_min_iou": args.center_fallback_min_iou,
                 "center_fallback_max_speed": args.center_fallback_max_speed,

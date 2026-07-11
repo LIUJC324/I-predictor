@@ -19,6 +19,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from scripts.build_motion_prediction_dataset import load_frames  # noqa: E402
+from src.prediction import resolve_runtime_checkpoint  # noqa: E402
 from src.serving import MotionPredictionPipeline, PredictionPipelineConfig  # noqa: E402
 
 
@@ -49,6 +50,28 @@ def _resolve(raw: str | Path) -> Path:
 
 def evaluate_stability(metrics: Dict[str, Any], gates: Dict[str, Any]) -> Dict[str, Any]:
     failures = []
+    expected_profile = str(gates.get("expected_checkpoint_profile") or "").strip()
+    expected_checkpoint_id = str(gates.get("expected_checkpoint_id") or "").strip()
+    allow_fallback = bool(gates.get("allow_checkpoint_fallback", True))
+    resolution = metrics.get("checkpoint_resolution")
+    if expected_profile or expected_checkpoint_id or not allow_fallback:
+        if not isinstance(resolution, dict):
+            failures.append("checkpoint_resolution missing from stability metrics")
+            resolution = {}
+        if expected_profile and str(resolution.get("profile_id")) != expected_profile:
+            failures.append(
+                f"checkpoint profile_id={resolution.get('profile_id')!r} != {expected_profile!r}"
+            )
+        if (
+            expected_checkpoint_id
+            and str(resolution.get("checkpoint_id")) != expected_checkpoint_id
+        ):
+            failures.append(
+                "checkpoint_id="
+                f"{resolution.get('checkpoint_id')!r} != {expected_checkpoint_id!r}"
+            )
+        if not allow_fallback and bool(resolution.get("fallback_used", False)):
+            failures.append("checkpoint fallback is forbidden by this stability gate")
     expected_frames = int(metrics.get("expected_frames", 0))
     frames_processed = int(metrics.get("frames_processed", -1))
     if frames_processed != expected_frames:
@@ -114,10 +137,19 @@ def run_stability(
     gates = dict(config.get("gates") or {})
     if not stability or not gates:
         raise ValueError(f"config requires stability and gates mappings: {config_path}")
-    checkpoint = _resolve(stability["checkpoint"])
+    checkpoint_selection = resolve_runtime_checkpoint(
+        project_root=PROJECT_ROOT,
+        checkpoint=stability.get("checkpoint"),
+        checkpoint_profile=stability.get("checkpoint_profile"),
+        checkpoint_registry=stability.get("checkpoint_registry"),
+        tracker_type=stability.get("tracker_type"),
+        coordinate_frame=str(stability.get("coordinate_frame", "pixel")),
+        max_mean_uncertainty=stability.get("max_mean_uncertainty"),
+        expected_checkpoint_id=stability.get("expected_checkpoint_id"),
+        allow_fallback=bool(stability.get("allow_checkpoint_fallback", True)),
+    )
+    checkpoint = checkpoint_selection.path
     frames_path = _resolve(stability["frames"])
-    if not checkpoint.is_file():
-        raise FileNotFoundError(f"checkpoint not found: {checkpoint}")
     if not frames_path.is_file():
         raise FileNotFoundError(f"frames not found: {frames_path}")
     cycles = int(cycles_override or stability.get("cycles", 5))
@@ -139,15 +171,15 @@ def run_stability(
         PredictionPipelineConfig(
             checkpoint_path=checkpoint,
             device=str(device_override or stability.get("device", "auto")),
-            tracker_type=str(stability.get("tracker_type", "simple_iou")),
+            tracker_type=checkpoint_selection.tracker_type,
             tracker_iou_threshold=float(stability.get("tracker_iou_threshold", 0.3)),
             max_missed_frames=int(stability.get("max_missed_frames", 6)),
             history_size=int(stability.get("history_size", 8)),
             min_track_age=int(stability.get("min_track_age", 1)),
             max_bbox_area_ratio=float(stability.get("max_prediction_bbox_area_ratio", 1.0)),
             max_velocity_delta_norm=float(stability.get("max_velocity_delta_norm", 0.0)),
-            coordinate_frame=str(stability.get("coordinate_frame", "pixel")),
-            max_mean_uncertainty=float(stability.get("max_mean_uncertainty", 0.0)),
+            coordinate_frame=checkpoint_selection.coordinate_frame,
+            max_mean_uncertainty=checkpoint_selection.max_mean_uncertainty,
             byte_track_frame_rate=int(stability.get("byte_track_frame_rate", 30)),
             byte_track_high_threshold=float(stability.get("byte_track_high_threshold", 0.25)),
             byte_track_low_threshold=float(stability.get("byte_track_low_threshold", 0.10)),
@@ -224,14 +256,22 @@ def run_stability(
         "gpu_baseline_mb": gpu_baseline_mb,
         "gpu_peak_growth_mb": gpu_peak_growth_mb,
         "runtime_stats": runtime,
+        "checkpoint_resolution": checkpoint_selection.resolution,
     }
-    evaluation = evaluate_stability(metrics, gates)
+    release_gates = {
+        **gates,
+        "expected_checkpoint_profile": stability.get("checkpoint_profile"),
+        "expected_checkpoint_id": stability.get("expected_checkpoint_id"),
+        "allow_checkpoint_fallback": stability.get("allow_checkpoint_fallback", True),
+    }
+    evaluation = evaluate_stability(metrics, release_gates)
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "status": evaluation["status"],
         "failures": evaluation["failures"],
         "config": str(config_path),
         "checkpoint": str(checkpoint),
+        "checkpoint_resolution": checkpoint_selection.resolution,
         "frames": str(frames_path),
         "device": str(pipeline.device),
         "tracker_type": pipeline.config.tracker_type,
@@ -247,6 +287,8 @@ def _render_markdown(report: Dict[str, Any]) -> str:
         "",
         f"- 状态: `{report['status']}`",
         f"- Tracker: `{report['tracker_type']}`",
+        f"- Checkpoint profile: `{report['checkpoint_resolution'].get('profile_id', 'direct')}`",
+        f"- Checkpoint ID: `{report['checkpoint_resolution'].get('checkpoint_id', 'unversioned')}`",
         f"- Device: `{report['device']}`",
         f"- 帧数: `{metrics['frames_processed']}/{metrics['expected_frames']}`",
         f"- 吞吐: `{metrics['processing_fps']:.2f} FPS`",

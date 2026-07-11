@@ -66,6 +66,41 @@ class StreamStabilityTest(unittest.TestCase):
         ):
             self.assertTrue(any(signal in item for item in result["failures"]), signal)
 
+    def test_rejects_unexpected_checkpoint_fallback(self) -> None:
+        metrics = {
+            "expected_frames": 10,
+            "frames_processed": 10,
+            "frames_rejected": 0,
+            "processing_failures": 0,
+            "session_resets": 1,
+            "expected_session_resets": 1,
+            "processing_fps": 30.0,
+            "rss_peak_growth_mb": 1.0,
+            "gpu_peak_growth_mb": 1.0,
+            "max_active_tracks": 2,
+            "checkpoint_resolution": {
+                "mode": "registry_profile",
+                "profile_id": "bytetrack_public_v2",
+                "checkpoint_id": "target_domain_v1_20260624",
+                "fallback_used": True,
+            },
+        }
+        gates = {
+            "min_processing_fps": 10.0,
+            "max_rss_growth_mb": 64.0,
+            "max_gpu_growth_mb": 64.0,
+            "max_active_tracks": 100,
+            "expected_checkpoint_profile": "bytetrack_public_v2",
+            "expected_checkpoint_id": "public_v2_bytetrack_20260710",
+            "allow_checkpoint_fallback": False,
+        }
+
+        result = evaluate_stability(metrics, gates)
+
+        self.assertEqual(result["status"], "fail")
+        self.assertTrue(any("checkpoint_id" in item for item in result["failures"]))
+        self.assertTrue(any("fallback" in item for item in result["failures"]))
+
 
 if __name__ == "__main__":
     unittest.main()

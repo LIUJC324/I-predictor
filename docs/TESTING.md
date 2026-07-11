@@ -27,10 +27,11 @@ python scripts/health_check.py --profile full --device auto
 
 ```powershell
 python scripts/health_check.py --profile full --strict --device auto
+python scripts/audit_checkpoint_registry.py --registry configs/checkpoint_registry.yaml
 python scripts/run_serving_regression_suite.py --config configs/serving_regression_public_v2_bytetrack.yaml
 ```
 
-serving 报告会检查三场景的 `ok_ratio`、`no_predict_ratio`、端到端 FPS、坐标系、未来步数、no-predict 空轨迹语义和质量字段完整性。
+checkpoint 审计会逐 profile 校验 SHA-256、模型/数据契约、坐标系、tracker 兼容性和 fallback 结果。serving 报告还会检查三场景的 `ok_ratio`、`no_predict_ratio`、端到端 FPS、未来步数、no-predict 空轨迹语义和质量字段完整性；正式 ByteTrack 门禁要求 `checkpoint_id=public_v2_bytetrack_20260710` 且 `fallback_used=false`。
 
 流式生命周期与持续运行：
 
@@ -41,7 +42,7 @@ python scripts/run_stream_stability_test.py --config configs/stream_stability_pu
 
 检查 session 变化是否自动 reset、乱序帧是否在 tracker 前拒绝、处理失败后是否可重试；稳定性报告要求全部帧处理、拒绝/失败为 0，并满足 RSS/GPU 增长、FPS 和最大活跃轨迹门禁。
 
-完整回归会额外运行 artifact audit 和 baseline comparison。
+完整回归会额外运行 checkpoint registry audit、artifact audit、baseline comparison、serving regression 和 stream stability。
 Windows 多 Python 环境下，若默认 `python` 缺少 PyTorch，请使用 `py -3.11 scripts/health_check.py --profile full --device auto`。
 
 生成当前验收就绪汇总：

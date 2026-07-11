@@ -1,6 +1,6 @@
 # 下一阶段计划
 
-更新时间：2026-07-10
+更新时间：2026-07-11
 
 当前项目已经具备标准化数据结构、多后端 tracker、`TransformerFusionPredictor`、KITTI/公开视频像素域 checkpoint、baseline comparison 和诊断视频链路。后续按完整可运行、可复现、可评估、可部署接入的智驾场景人车轨迹预测系统推进，不以轻量演示为终点。
 
@@ -10,7 +10,8 @@
 
 - `requirements.txt` 作为环境安装入口。
 - `scripts/health_check.py --profile core` 覆盖编译和 smoke。
-- `scripts/health_check.py --profile full` 覆盖 artifact audit 和 baseline comparison。
+- `scripts/health_check.py --profile full` 覆盖 checkpoint registry、artifact audit、baseline comparison、serving regression 和 stream stability。
+- `configs/checkpoint_registry.yaml` 固化权重 SHA-256、模型/数据契约、适配 tracker、阈值、生命周期和显式 fallback。
 - README 明确主流程：检测结果/视频 → frames JSONL → tracks → motion samples → train/eval → prediction output。
 
 验收：
@@ -61,7 +62,7 @@ python scripts/health_check.py --profile core
 1. 保留 `simple_iou` 作为历史 baseline，不再继续放宽 center fallback。
 2. 新数据版本和 serving 首选 `byte_track`，但继续保留 tracker 可配置与回退能力。
 3. session 隔离、乱序拒绝、非法输入校验和异常恢复已进入核心 serving 契约。
-4. 5 session / 2250 帧稳定性门禁已通过；下一步扩展到 checkpoint 注册与多流资源预算。
+4. 5 session / 2250 帧稳定性门禁已通过；checkpoint 注册和正式 fallback 门禁已落地，下一步扩展到多流资源预算与故障隔离。
 
 验收：
 
@@ -76,11 +77,12 @@ python scripts/health_check.py --profile core
 - `src/serving/` 支持低质量输入输出 no-predict 状态，而不是盲目输出轨迹。
 - `scripts/calibrate_uncertainty_threshold.py` 可在验证集上统计 uncertainty 与 ADE/FDE 的关系。
 - 当前 public-v2 推荐 `max_mean_uncertainty≈43.22`，保留率约 75%，拒绝样本 FDE 明显更高。
+- ByteTrack 候选 profile 使用独立校准阈值 `max_mean_uncertainty≈51.1550`，正式 serving 不再从调用参数重复维护该值。
 - `scripts/eval_scene_slices.py` 可按类别、session、场景标签和质量切片输出 ADE/FDE 与常速度 baseline。
 
 下一步：
 
-1. 在更多诊断视频上验证 `max_mean_uncertainty≈43.22` 的误拒绝和漏拒绝情况。
+1. 按 checkpoint profile 在更多诊断视频上验证阈值的误拒绝和漏拒绝情况。
 2. 加轻量邻居上下文：最近 K 个目标的相对位置、速度、类别和距离摘要。
 3. 必要时增加多假设输出头，但不切换大型端到端框架。
 
@@ -98,7 +100,7 @@ python scripts/health_check.py --profile core
 
 下一步：
 
-1. 为自采固定机位视频补充相机标定或手工 homography。
+1. 为 license 清晰的固定机位公开视频补充可复现的手工 homography 对应点或公开标定参数。
 2. 对比 pixel 输出和 ground-plane 输出的稳定性。
 3. 文档中持续避免把未标定像素轨迹解释为米制轨迹。
 
@@ -118,8 +120,8 @@ python scripts/health_check.py --profile core
 下一步：
 
 1. 给上游检测系统定义最小回调样例。
-2. 增加长视频流式运行测试。
-3. 在服务接口上补充性能统计：FPS、平均活跃 track 数、no-predict 比例。
+2. 增加多摄像头并发测试，验证每路独立 pipeline、异常隔离和总资源预算。
+3. 将更长持续运行和场景级 checkpoint 选择纳入发布门禁。
 
 验收：
 

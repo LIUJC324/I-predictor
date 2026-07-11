@@ -13,10 +13,10 @@ python scripts/health_check.py --profile core
 python scripts/health_check.py --profile full --device auto
 python scripts/train_motion_predictor.py --config configs/default_motion_predictor.yaml
 python scripts/run_baseline_comparison.py --config configs/baseline_comparison.yaml --device auto
-python scripts/predict_from_frames.py --frames outputs/smoke_tests/latest_frames.jsonl --checkpoint outputs/train_runs/run_20260624_010107/best.pt --output outputs/smoke_tests/predictions.jsonl
+python scripts/predict_from_frames.py --frames outputs/smoke_tests/latest_frames.jsonl --checkpoint-profile bytetrack_public_v2 --output outputs/smoke_tests/predictions.jsonl
 ```
 
-`core` 健康检查覆盖编译和 smoke 链路；`full` 会额外运行 artifact audit 与 baseline comparison。训练、评估和预测命令都应优先使用 `configs/` 中可追溯的配置。
+`core` 健康检查覆盖编译、单测和 smoke 链路；`full` 还会运行 checkpoint 注册表审计、artifact audit、baseline comparison、三场景 serving 回归和持续运行门禁。训练、评估和预测命令都应优先使用 `configs/` 中可追溯的配置。
 
 ## 代码风格与命名约定
 
@@ -26,7 +26,9 @@ python scripts/predict_from_frames.py --frames outputs/smoke_tests/latest_frames
 
 修改数据转换、tracker、dataset、模型 forward 或 serving 接口后，至少运行 `python scripts/health_check.py --profile core`。涉及 checkpoint、诊断集或指标结论时，运行 `python scripts/health_check.py --profile full --device auto`。正式训练前优先使用 `scripts/split_motion_samples.py` 做 session 级 train/val/test 划分，避免轨迹泄漏。所有新实验结果写入 `outputs/`，不要写入源码目录。
 
-正式验收运行 `python scripts/health_check.py --profile full --strict --device auto`。严格模式要求 ByteTrack 数据版本、候选 checkpoint 和 `serving_regression_public_v2_bytetrack.yaml` 三场景门禁全部可用；普通 `full` 允许缺失本地大资产时标记 skipped。
+正式验收运行 `python scripts/health_check.py --profile full --strict --device auto`。严格模式要求 checkpoint 注册表、ByteTrack 数据版本、候选权重、三场景 serving 回归和持续运行资产全部可用；普通 `full` 允许缺失本地大资产时标记 skipped。
+
+正式 serving 使用 `--checkpoint-profile`，不要在发布配置中重复写 checkpoint 路径、tracker 和不确定度阈值。新增或替换权重时更新 `configs/checkpoint_registry.yaml` 的 SHA-256、模型/数据契约和生命周期，并运行 `scripts/audit_checkpoint_registry.py`；正式门禁必须写明 `expected_checkpoint_id` 与是否允许 fallback。
 
 修改 serving 状态管理时必须运行 `tests/test_serving_runtime.py`、`tests/test_serving_pipeline_lifecycle.py` 和 `run_stream_stability_test.py`。不要绕过 session/order 契约：每路有序流使用独立 pipeline，跨 session 默认 reset，乱序默认报错，异常处理后必须回到可重试的干净状态。
 

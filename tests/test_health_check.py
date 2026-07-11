@@ -119,6 +119,38 @@ class HealthCheckTest(unittest.TestCase):
         self.assertTrue(any("mixkit_4401_crosswalk_crowd" in path for path in paths))
         self.assertTrue(any("run_20260710_201437" in path for path in paths))
 
+    def test_checkpoint_registry_assets_include_registry_and_all_published_checkpoints(self) -> None:
+        health_check = load_health_check_module()
+
+        paths = [str(path) for path in health_check.required_paths_for_checkpoint_registry()]
+
+        self.assertTrue(any("checkpoint_registry.yaml" in path for path in paths))
+        self.assertTrue(any("run_20260710_201437" in path for path in paths))
+
+    def test_historical_full_assets_do_not_depend_on_bytetrack_candidate(self) -> None:
+        health_check = load_health_check_module()
+
+        paths = [str(path) for path in health_check.required_paths_for_full()]
+
+        self.assertFalse(any("checkpoint_registry.yaml" in path for path in paths))
+        self.assertFalse(any("run_20260710_201437" in path for path in paths))
+
+    def test_checkpoint_registry_check_runs_versioned_audit(self) -> None:
+        health_check = load_health_check_module()
+        check = getattr(health_check, "checkpoint_registry_check", None)
+        self.assertIsNotNone(check)
+        with patch.object(
+            health_check,
+            "run_subprocess",
+            return_value={"name": "checkpoint_registry", "status": "ok", "returncode": 0},
+        ) as run:
+            result = check()
+
+        self.assertEqual(result["status"], "ok")
+        command = run.call_args.args[1]
+        self.assertIn("audit_checkpoint_registry.py", command[1])
+        self.assertIn("checkpoint_registry.yaml", command[3])
+
 
 if __name__ == "__main__":
     unittest.main()

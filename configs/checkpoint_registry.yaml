@@ -1,0 +1,100 @@
+# 版本化 checkpoint 注册表；路径指向本地实验产物，权重文件本身不提交。
+schema_version: 1
+
+checkpoints:
+  kitti_v2_20260420:
+    path: outputs/train_runs/run_20260420_234823/best.pt
+    sha256: 14592b11729561141a9cf8ea8331eebb6d420a0034497db2e708482f4f9283bd
+    lifecycle: baseline
+    coordinate_frame: pixel
+    agent_centric: false
+    tracker_types: [simple_iou]
+    max_mean_uncertainty: 0.0
+    model_contract:
+      architecture: transformer_fusion
+      state_dim: 10
+      quality_dim: 6
+      error_dim: 4
+      hidden_dim: 128
+      future_steps: 5
+      spatial_channels: 6
+    data_contract:
+      motion_dt: 0.1
+      quality_feature_schema: legacy_v1
+    metadata:
+      data_domain: kitti_pixel
+      split_mode: by_session
+      role: offline_baseline
+
+  target_domain_v1_20260624:
+    path: outputs/train_runs/run_20260624_010107/best.pt
+    sha256: b9ba546966f80a4154c6bca9c2c410f69e0f66c015ec8f064e7072b0f76dfddc
+    lifecycle: stable
+    coordinate_frame: pixel
+    agent_centric: false
+    tracker_types: [simple_iou, sort_like, byte_track]
+    max_mean_uncertainty: 43.215626
+    model_contract:
+      architecture: transformer_fusion
+      state_dim: 10
+      quality_dim: 6
+      error_dim: 4
+      hidden_dim: 128
+      future_steps: 5
+      spatial_channels: 6
+    data_contract:
+      motion_dt: 0.1
+      quality_feature_schema: legacy_v1
+    metadata:
+      data_domain: public_video_v1_pixel
+      split_mode: random
+      role: stable_fallback
+      val_fde: 14.931938069590021
+
+  public_v2_bytetrack_20260710:
+    path: outputs/train_runs/run_20260710_201437/best.pt
+    sha256: 6ef4b8a5e055b526c3094f00de3fed67c38b8a851b1e666d291ed329a9b9707e
+    lifecycle: candidate
+    coordinate_frame: pixel
+    agent_centric: false
+    tracker_types: [byte_track]
+    max_mean_uncertainty: 51.15500679016113
+    model_contract:
+      architecture: transformer_fusion
+      state_dim: 10
+      quality_dim: 6
+      error_dim: 4
+      hidden_dim: 128
+      future_steps: 5
+      spatial_channels: 6
+    data_contract:
+      motion_dt: 0.1
+      quality_feature_schema: legacy_v1
+    metadata:
+      data_domain: public_video_v2_bytetrack_pixel
+      split_mode: explicit_files
+      role: bytetrack_candidate
+      val_fde: 23.034163971416287
+      test_fde: 12.448761260862645
+      known_risk: night validation FDE is slightly worse than target_domain_v1
+
+profiles:
+  stable_general_pixel:
+    primary: target_domain_v1_20260624
+    fallback: kitti_v2_20260420
+    allow_fallback: true
+    tracker_type: simple_iou
+    coordinate_frame: pixel
+
+  bytetrack_public_v2:
+    primary: public_v2_bytetrack_20260710
+    fallback: target_domain_v1_20260624
+    allow_fallback: true
+    tracker_type: byte_track
+    coordinate_frame: pixel
+
+  kitti_offline:
+    primary: kitti_v2_20260420
+    allow_fallback: false
+    tracker_type: simple_iou
+    coordinate_frame: pixel

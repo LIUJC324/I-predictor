@@ -13,6 +13,7 @@
 - 预测模型：`TransformerFusionPredictor`，融合历史状态、空间 patch、质量特征和误差反馈。
 - 评估链路：ADE、FDE、velocity L1、point RMSE，以及常速度 baseline。
 - 服务接口：`src/serving/` 可从标准化检测帧输出统一预测 JSONL。
+- 模型发布：`configs/checkpoint_registry.yaml` 统一记录 checkpoint 版本、SHA-256、数据/模型契约、适配 tracker、不确定度阈值和显式 fallback。
 
 当前固定结果保留在 `outputs/diagnostics/baseline_comparison.md`。已有 target-domain checkpoint 在同域伪标签验证上明显优于常速度 baseline，但公开视频伪标签不能等同人工真值，也不能作为安全指标。
 
@@ -45,6 +46,7 @@ datasets/  本地数据集和伪标签包，默认不提交
 - `src/data/structures.py`：统一输入、样本和预测输出 schema。
 - `src/tracking/tracker.py`、`src/tracking/byte_track.py`：`simple_iou`、`sort_like` 与 ByteTrack tracking backend。
 - `src/prediction/`：数据集、指标和模型代码。
+- `src/prediction/checkpoint_registry.py`：版本化 checkpoint 校验与运行时 profile 解析。
 - `src/serving/`：有状态推理管线和坐标转换工具。
 
 ## 主流程
@@ -72,10 +74,11 @@ python scripts/health_check.py --profile core
 python scripts/health_check.py --profile full --device auto
 ```
 
-正式验收使用严格模式；它会要求版本化 ByteTrack 数据、候选 checkpoint 和三场景 serving 门禁资产全部存在：
+正式验收使用严格模式；它会要求 checkpoint 注册表、版本化 ByteTrack 数据、候选权重、三场景 serving 门禁和持续运行资产全部存在：
 
 ```powershell
 python scripts/health_check.py --profile full --strict --device auto
+python scripts/audit_checkpoint_registry.py --registry configs/checkpoint_registry.yaml
 python scripts/run_serving_regression_suite.py --config configs/serving_regression_public_v2_bytetrack.yaml
 ```
 
@@ -175,11 +178,12 @@ python scripts/run_baseline_comparison.py --config configs/baseline_comparison.y
 ```powershell
 python scripts/predict_from_frames.py `
   --frames outputs\example\frames.jsonl `
-  --checkpoint outputs\train_runs\run_20260624_010107\best.pt `
+  --checkpoint-profile bytetrack_public_v2 `
   --output outputs\example\predictions.jsonl `
-  --coordinate-frame pixel `
-  --tracker-type simple_iou
+  --coordinate-frame pixel
 ```
+
+正式 serving 优先使用 `--checkpoint-profile`。它会校验权重哈希、模型/数据契约、坐标系和 tracker 兼容性，并从 profile 读取 tracker 与 no-predict 阈值。`--checkpoint <best.pt>` 仅保留给历史实验和临时诊断，summary 会明确标记为未经过注册表验证。
 
 固定诊断集上的 tracker A/B：
 
@@ -286,7 +290,8 @@ python scripts/train_motion_predictor.py --config configs/target_domain_finetune
 - `simple_iou` 继续保留为历史可复现 baseline；独立 `public_video_v2_bytetrack` 数据版已从冻结 frames 构建，共 `13662` 条样本，未覆盖历史包。
 - 6 epoch 短轮微调产出 `run_20260710_201437`：ByteTrack val FDE `23.03`（常速度 `69.91`），test FDE 从微调前 `12.99` 降至 `12.45`；夜间 val 切片小幅退化，暂保留旧 checkpoint 作为回退。
 - 新 checkpoint 的不确定度建议阈值为 `51.1550`，val 保留率约 `84.92%`；拥挤、低光和白天 serving 回归的 `ok_ratio` 分别约为 `50.98%`、`88.39%` 和 `66.63%`。
-- 流式稳定性门禁连续处理 5 个 session、2250 帧：拒绝/失败为 `0`，自动 reset `4` 次，吞吐 `133.92 FPS`，RSS/GPU 峰值增长约 `0.94/0.35 MB`，最大活跃轨迹 `10`。
+- checkpoint 注册表审计已覆盖 3 个 profile；当前稳定、ByteTrack 和 KITTI profile 均通过 SHA-256 与契约校验。正式 ByteTrack 门禁要求选中 `public_v2_bytetrack_20260710` 且禁止静默 fallback。
+- 流式稳定性门禁连续处理 5 个 session、2250 帧：拒绝/失败为 `0`，自动 reset `4` 次，本机最近复验吞吐约 `130-135 FPS`，RSS 峰值增长低于 `1 MB`、GPU 峰值增长约 `0.35 MB`，最大活跃轨迹 `10`。
 - serving 输出的 `quality_diagnostics` 已包含 `association_score`、`association_center_fallback`、`association_center_speed`、`association_scale_ratio` 和 `association_velocity_cosine`，可用于判断轨迹是否由 fallback 续接以及续接是否可信。
 - `export_manual_review_cases.py` 可从预测 JSONL 中按风险和场景多样性抽取人工核验样本，缓解公开视频伪标签缺少人工真值的问题；当前本地清单为 60 个样本。
 - `render_manual_review_sheet.py` 可把核验样本渲染成自包含 HTML，小图中蓝色为历史轨迹、红色为预测轨迹，并提供可选 source video 时间点链接，便于人工判断。

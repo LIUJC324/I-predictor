@@ -1,14 +1,15 @@
 # Fixed serving gate for the ByteTrack-derived checkpoint and calibrated threshold.
 suite:
-  checkpoint: outputs/train_runs/run_20260710_201437/best.pt
+  checkpoint_profile: bytetrack_public_v2
+  checkpoint_registry: configs/checkpoint_registry.yaml
+  expected_checkpoint_id: public_v2_bytetrack_20260710
+  allow_checkpoint_fallback: false
   output_dir: outputs/diagnostics/serving_regression_public_v2_bytetrack
   device: auto
-  tracker_type: byte_track
   coordinate_frame: pixel
   history_size: 8
   future_steps: 5
   min_track_age: 8
-  max_mean_uncertainty: 51.15500679016113
   byte_track_frame_rate: 30
   byte_track_high_threshold: 0.25
   byte_track_low_threshold: 0.10

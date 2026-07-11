@@ -350,6 +350,63 @@ def summarize_stream_stability(root: Path) -> Dict[str, Any]:
     }
 
 
+def summarize_checkpoint_registry(root: Path) -> Dict[str, Any]:
+    path = root / "outputs" / "diagnostics" / "checkpoint_registry_audit.json"
+    payload = _load_json(path)
+    if payload is None:
+        return {
+            "status": "missing",
+            "source": _source(path, root),
+            "summary": "缺少 checkpoint 注册表审计报告",
+        }
+    expected = {
+        "stable_general_pixel": "target_domain_v1_20260624",
+        "bytetrack_public_v2": "public_v2_bytetrack_20260710",
+        "kitti_offline": "kitti_v2_20260420",
+    }
+    profiles = {
+        str(item.get("profile_id")): dict(item)
+        for item in payload.get("profiles") or []
+    }
+    missing_profiles = sorted(set(expected) - set(profiles))
+    mismatches = {
+        profile_id: str((profiles.get(profile_id) or {}).get("checkpoint_id"))
+        for profile_id, checkpoint_id in expected.items()
+        if str((profiles.get(profile_id) or {}).get("checkpoint_id")) != checkpoint_id
+    }
+    failed_profiles = sorted(
+        profile_id
+        for profile_id in expected
+        if str((profiles.get(profile_id) or {}).get("status")) != "pass"
+    )
+    fallback_profiles = sorted(
+        profile_id
+        for profile_id in expected
+        if bool((profiles.get(profile_id) or {}).get("fallback_used", False))
+    )
+    passed = (
+        str(payload.get("status")) == "pass"
+        and not missing_profiles
+        and not mismatches
+        and not failed_profiles
+        and not fallback_profiles
+    )
+    return {
+        "status": "pass" if passed else "fail",
+        "source": _source(path, root),
+        "profiles": profiles,
+        "missing_profiles": missing_profiles,
+        "checkpoint_mismatches": mismatches,
+        "failed_profiles": failed_profiles,
+        "fallback_profiles": fallback_profiles,
+        "fallback_used": bool(fallback_profiles),
+        "summary": (
+            f"{len(profiles)}/{len(expected)} profiles; "
+            f"fallback={fallback_profiles}, mismatch={mismatches}"
+        ),
+    }
+
+
 def summarize_tracker_tuning(root: Path) -> Dict[str, Any]:
     path = root / "outputs" / "diagnostics" / "tracker_lifecycle_tuning" / "tracker_lifecycle_tuning.json"
     payload = _load_json(path)
@@ -466,6 +523,7 @@ def build_acceptance_report(root: Path = PROJECT_ROOT) -> Dict[str, Any]:
         "bytetrack_checkpoint": summarize_bytetrack_checkpoint(root),
         "serving_regression": summarize_serving_regression(root),
         "stream_stability": summarize_stream_stability(root),
+        "checkpoint_registry": summarize_checkpoint_registry(root),
         "manual_review_packet": summarize_manual_review_packet(root),
         "manual_review_results": summarize_manual_review_results(root),
         "manual_review_sheet": summarize_manual_review_sheet(root),
@@ -482,7 +540,7 @@ def build_acceptance_report(root: Path = PROJECT_ROOT) -> Dict[str, Any]:
     next_actions = [
         "打开 manual_review_sheet.html 辅助核验，回填 manual_review_cases.csv 后运行 summarize_manual_review_results.py。",
         "复核夜间 val 小幅退化和白天混行中的 ID switch，决定 checkpoint 场景回退规则。",
-        "增加 checkpoint 注册、配置兼容性校验和显式回退策略。",
+        "持续审计 checkpoint 哈希与配置契约，正式门禁禁止候选模型静默回退。",
         "补多摄像头并发资源预算，再推进邻居交互、多假设输出和地面坐标评估。",
     ]
     return {

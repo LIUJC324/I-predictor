@@ -1,16 +1,17 @@
 # Repeated-session stability gate for the production serving pipeline.
 stability:
-  checkpoint: outputs/train_runs/run_20260710_201437/best.pt
+  checkpoint_profile: bytetrack_public_v2
+  checkpoint_registry: configs/checkpoint_registry.yaml
+  expected_checkpoint_id: public_v2_bytetrack_20260710
+  allow_checkpoint_fallback: false
   frames: datasets/motion_samples/public_video_v2_bytetrack/clips/mixkit_4401_crosswalk_crowd/frames.jsonl
   output_dir: outputs/diagnostics/stream_stability_public_v2_bytetrack
   device: auto
   cycles: 5
   memory_sample_interval_frames: 15
-  tracker_type: byte_track
   coordinate_frame: pixel
   history_size: 8
   min_track_age: 8
-  max_mean_uncertainty: 51.15500679016113
   max_detection_bbox_area_ratio: 1.0
   max_prediction_bbox_area_ratio: 1.0
   byte_track_frame_rate: 30

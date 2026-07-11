@@ -19,6 +19,58 @@ def load_acceptance_module():
 
 
 class AcceptanceReportTest(unittest.TestCase):
+    def test_build_report_includes_checkpoint_registry_gate(self) -> None:
+        module = load_acceptance_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            report = module.build_acceptance_report(Path(tmp))
+
+        self.assertIn("checkpoint_registry", report["checks"])
+
+    def test_checkpoint_registry_summary_requires_expected_primary_profiles(self) -> None:
+        module = load_acceptance_module()
+        summarize = getattr(module, "summarize_checkpoint_registry", None)
+        self.assertIsNotNone(summarize)
+        if summarize is None:
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "outputs" / "diagnostics" / "checkpoint_registry_audit.json"
+            output.parent.mkdir(parents=True)
+            payload = {
+                "status": "pass",
+                "profiles": [
+                    {
+                        "profile_id": "stable_general_pixel",
+                        "status": "pass",
+                        "checkpoint_id": "target_domain_v1_20260624",
+                        "fallback_used": False,
+                    },
+                    {
+                        "profile_id": "bytetrack_public_v2",
+                        "status": "pass",
+                        "checkpoint_id": "public_v2_bytetrack_20260710",
+                        "fallback_used": False,
+                    },
+                    {
+                        "profile_id": "kitti_offline",
+                        "status": "pass",
+                        "checkpoint_id": "kitti_v2_20260420",
+                        "fallback_used": False,
+                    },
+                ],
+            }
+            output.write_text(json.dumps(payload), encoding="utf-8")
+            primary = summarize(root)
+            payload["profiles"][1]["checkpoint_id"] = "target_domain_v1_20260624"
+            payload["profiles"][1]["fallback_used"] = True
+            output.write_text(json.dumps(payload), encoding="utf-8")
+            fallback = summarize(root)
+
+        self.assertEqual(primary["status"], "pass")
+        self.assertFalse(primary["fallback_used"])
+        self.assertEqual(fallback["status"], "fail")
+        self.assertTrue(fallback["fallback_used"])
+
     def test_bytetrack_data_version_requires_integrity_and_multiclass_split(self) -> None:
         module = load_acceptance_module()
         with tempfile.TemporaryDirectory() as tmp:
@@ -303,6 +355,34 @@ class AcceptanceReportTest(unittest.TestCase):
 
             (root / "outputs" / "diagnostics" / "health_check.json").write_text(
                 json.dumps({"status": "ok", "checks": [{"name": "unit_tests", "status": "ok"}]}),
+                encoding="utf-8",
+            )
+            (root / "outputs" / "diagnostics" / "checkpoint_registry_audit.json").write_text(
+                json.dumps(
+                    {
+                        "status": "pass",
+                        "profiles": [
+                            {
+                                "profile_id": "stable_general_pixel",
+                                "status": "pass",
+                                "checkpoint_id": "target_domain_v1_20260624",
+                                "fallback_used": False,
+                            },
+                            {
+                                "profile_id": "bytetrack_public_v2",
+                                "status": "pass",
+                                "checkpoint_id": "public_v2_bytetrack_20260710",
+                                "fallback_used": False,
+                            },
+                            {
+                                "profile_id": "kitti_offline",
+                                "status": "pass",
+                                "checkpoint_id": "kitti_v2_20260420",
+                                "fallback_used": False,
+                            },
+                        ],
+                    }
+                ),
                 encoding="utf-8",
             )
             (root / "outputs" / "diagnostics" / "baseline_comparison.json").write_text(

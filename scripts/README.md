@@ -1,11 +1,12 @@
-# Scripts Index
+# 脚本索引
 
-Run scripts from the repository root.
+所有脚本默认从仓库根目录运行。
 
-## Current Diagnostic Loop
+## 健康检查与诊断闭环
 
-- `health_check.py`: project-level core/full validation entrypoint.
-- `generate_acceptance_report.py`: summarize health, baseline, public-v2 split, tracker tuning, checkpoint, docs, risks, and next actions.
+- `health_check.py`：项目级 core/full 验证入口。
+- `audit_checkpoint_registry.py`：校验 checkpoint 哈希、模型/数据契约、profile 兼容性和 fallback 结果。
+- `generate_acceptance_report.py`：汇总健康检查、baseline、数据划分、tracker、checkpoint、文档、风险和下一步。
 - `export_manual_review_cases.py`: export a balanced manual-review packet from prediction JSONL files.
 - `render_manual_review_sheet.py`: render manual-review cases into a self-contained HTML sheet.
 - `summarize_manual_review_results.py`: summarize filled manual-review CSV labels into acceptance evidence.
@@ -20,7 +21,7 @@ Run scripts from the repository root.
 - `eval_scene_slices.py`: report ADE/FDE by class, session, scene tag, and quality slice.
 - `render_diagnostic_ab_videos.py`: render history, constant velocity, KITTI checkpoint, and target-domain checkpoint into one A/B video.
 
-## Data Conversion
+## 数据转换
 
 - `convert_yolo_results_to_motion_jsonl.py`: YOLO output to standardized frame JSONL.
 - `prepare_motion_samples_from_yolo.py`: YOLO output to frame JSONL and motion samples.
@@ -34,7 +35,7 @@ Run scripts from the repository root.
 - `build_public_video_pack.py`: build a YAML-defined public-video pseudo-label pack such as `public_video_v2`, including per-clip `diagnostics.json`.
 - `build_derived_motion_pack.py`: create a versioned tracker-derived pack from frozen `frames.jsonl`, with source hashes and overwrite protection.
 
-## Training, Evaluation, And Display
+## 训练、评估与展示
 
 - `train_motion_predictor.py`: train or finetune from YAML config.
 - `eval_motion_predictor.py`: evaluate a checkpoint with ADE/FDE and constant-velocity metrics.

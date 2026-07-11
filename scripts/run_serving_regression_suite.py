@@ -14,6 +14,10 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from src.prediction import RuntimeCheckpointSelection, resolve_runtime_checkpoint  # noqa: E402
 
 
 def parse_args() -> argparse.Namespace:
@@ -38,6 +42,40 @@ def _load_yaml(path: Path) -> Dict[str, Any]:
 def _resolve(raw: str | Path) -> Path:
     path = Path(raw)
     return path.resolve() if path.is_absolute() else (PROJECT_ROOT / path).resolve()
+
+
+def build_checkpoint_cli_args(suite: Dict[str, Any]) -> List[str]:
+    checkpoint = suite.get("checkpoint")
+    profile = str(suite.get("checkpoint_profile") or "").strip()
+    if bool(checkpoint) == bool(profile):
+        raise ValueError(
+            "suite must define exactly one of checkpoint or checkpoint_profile"
+        )
+    if checkpoint:
+        return ["--checkpoint", str(_resolve(checkpoint))]
+    registry = suite.get("checkpoint_registry")
+    if not registry:
+        raise ValueError("checkpoint_registry is required with checkpoint_profile")
+    return [
+        "--checkpoint-profile",
+        profile,
+        "--checkpoint-registry",
+        str(_resolve(registry)),
+    ]
+
+
+def resolve_suite_checkpoint(suite: Dict[str, Any]) -> RuntimeCheckpointSelection:
+    return resolve_runtime_checkpoint(
+        project_root=PROJECT_ROOT,
+        checkpoint=suite.get("checkpoint"),
+        checkpoint_profile=suite.get("checkpoint_profile"),
+        checkpoint_registry=suite.get("checkpoint_registry"),
+        tracker_type=suite.get("tracker_type"),
+        coordinate_frame=str(suite.get("coordinate_frame", "pixel")),
+        max_mean_uncertainty=suite.get("max_mean_uncertainty"),
+        expected_checkpoint_id=suite.get("expected_checkpoint_id"),
+        allow_fallback=bool(suite.get("allow_checkpoint_fallback", True)),
+    )
 
 
 def _read_jsonl(path: Path) -> List[Dict[str, Any]]:
@@ -73,6 +111,29 @@ def evaluate_scenario(
         failures.append(f"summary coordinate_frame != {coordinate_frame}")
     if str(summary.get("tracker_type")) != tracker_type:
         failures.append(f"summary tracker_type != {tracker_type}")
+
+    expected_profile = str(scenario.get("expected_checkpoint_profile") or "").strip()
+    expected_checkpoint_id = str(scenario.get("expected_checkpoint_id") or "").strip()
+    allow_fallback = bool(scenario.get("allow_checkpoint_fallback", True))
+    resolution = summary.get("checkpoint_resolution")
+    if expected_profile or expected_checkpoint_id or not allow_fallback:
+        if not isinstance(resolution, dict):
+            failures.append("checkpoint_resolution missing from prediction summary")
+            resolution = {}
+        if expected_profile and str(resolution.get("profile_id")) != expected_profile:
+            failures.append(
+                f"checkpoint profile_id={resolution.get('profile_id')!r} != {expected_profile!r}"
+            )
+        if (
+            expected_checkpoint_id
+            and str(resolution.get("checkpoint_id")) != expected_checkpoint_id
+        ):
+            failures.append(
+                "checkpoint_id="
+                f"{resolution.get('checkpoint_id')!r} != {expected_checkpoint_id!r}"
+            )
+        if not allow_fallback and bool(resolution.get("fallback_used", False)):
+            failures.append("checkpoint fallback is forbidden by this formal gate")
 
     statuses = Counter(str(row.get("prediction_status", "missing")) for row in rows)
     ok_ratio = float(statuses.get("ok", 0)) / float(max(1, num_predictions))
@@ -171,6 +232,7 @@ def evaluate_scenario(
         "no_predict_ratio": no_predict_ratio,
         "processing_fps": processing_fps,
         "runtime_stats": runtime_stats,
+        "checkpoint_resolution": resolution if isinstance(resolution, dict) else {},
     }
 
 
@@ -183,7 +245,7 @@ def _run_scenario(
     *,
     scenario: Dict[str, Any],
     suite: Dict[str, Any],
-    checkpoint: Path,
+    checkpoint_selection: RuntimeCheckpointSelection,
     output_dir: Path,
     device: str,
 ) -> Dict[str, Any]:
@@ -199,21 +261,19 @@ def _run_scenario(
         str(PROJECT_ROOT / "scripts" / "predict_from_frames.py"),
         "--frames",
         str(frames),
-        "--checkpoint",
-        str(checkpoint),
+        *build_checkpoint_cli_args(suite),
         "--output",
         str(output),
         "--device",
         device,
-        "--tracker-type",
-        str(suite.get("tracker_type", "simple_iou")),
         "--coordinate-frame",
-        str(suite.get("coordinate_frame", "pixel")),
+        checkpoint_selection.coordinate_frame,
         "--history-size",
         str(int(suite.get("history_size", 8))),
         "--min-track-age",
         str(int(suite.get("min_track_age", 1))),
     ]
+    _append_option(command, "--tracker-type", suite.get("tracker_type"))
     _append_option(command, "--max-mean-uncertainty", suite.get("max_mean_uncertainty"))
     byte_options = {
         "--byte-track-frame-rate": "byte_track_frame_rate",
@@ -242,14 +302,20 @@ def _run_scenario(
     summary["elapsed_seconds"] = elapsed_seconds
     summary["processing_fps"] = float(summary.get("num_frames", 0)) / max(elapsed_seconds, 1e-9)
     rows = _read_jsonl(output)
+    gated_scenario = {
+        **scenario,
+        "expected_checkpoint_profile": suite.get("checkpoint_profile"),
+        "expected_checkpoint_id": suite.get("expected_checkpoint_id"),
+        "allow_checkpoint_fallback": suite.get("allow_checkpoint_fallback", True),
+    }
     result = evaluate_scenario(
-        scenario=scenario,
+        scenario=gated_scenario,
         summary=summary,
         rows=rows,
         required_quality_fields=suite.get("required_quality_fields") or [],
         future_steps=int(suite.get("future_steps", 5)),
-        coordinate_frame=str(suite.get("coordinate_frame", "pixel")),
-        tracker_type=str(suite.get("tracker_type", "simple_iou")),
+        coordinate_frame=checkpoint_selection.coordinate_frame,
+        tracker_type=checkpoint_selection.tracker_type,
     )
     result.update(
         {
@@ -290,9 +356,7 @@ def run_suite(config_path: Path, *, device_override: str | None = None) -> Dict[
     scenarios = list(config.get("scenarios") or [])
     if not suite or not scenarios:
         raise ValueError(f"config requires suite and scenarios: {config_path}")
-    checkpoint = _resolve(suite["checkpoint"])
-    if not checkpoint.is_file():
-        raise FileNotFoundError(f"checkpoint not found: {checkpoint}")
+    checkpoint_selection = resolve_suite_checkpoint(suite)
     output_dir = _resolve(suite.get("output_dir", "outputs/diagnostics/serving_regression_suite"))
     output_dir.mkdir(parents=True, exist_ok=True)
     device = str(device_override or suite.get("device", "auto"))
@@ -300,7 +364,7 @@ def run_suite(config_path: Path, *, device_override: str | None = None) -> Dict[
         _run_scenario(
             scenario=scenario,
             suite=suite,
-            checkpoint=checkpoint,
+            checkpoint_selection=checkpoint_selection,
             output_dir=output_dir,
             device=device,
         )
@@ -310,10 +374,11 @@ def run_suite(config_path: Path, *, device_override: str | None = None) -> Dict[
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "status": "pass" if all(item["status"] == "pass" for item in results) else "fail",
         "config": str(config_path),
-        "checkpoint": str(checkpoint),
-        "tracker_type": str(suite.get("tracker_type", "simple_iou")),
-        "coordinate_frame": str(suite.get("coordinate_frame", "pixel")),
-        "max_mean_uncertainty": suite.get("max_mean_uncertainty"),
+        "checkpoint": str(checkpoint_selection.path),
+        "checkpoint_resolution": checkpoint_selection.resolution,
+        "tracker_type": checkpoint_selection.tracker_type,
+        "coordinate_frame": checkpoint_selection.coordinate_frame,
+        "max_mean_uncertainty": checkpoint_selection.max_mean_uncertainty,
         "scenarios": results,
     }
 
