@@ -267,6 +267,7 @@ class SecondCallerFirstLock:
         self.first_waiting = threading.Event()
         self.second_attempted = threading.Event()
         self.second_finished = threading.Event()
+        self.release_first = threading.Event()
 
     def __enter__(self) -> SecondCallerFirstLock:
         with self._guard:
@@ -275,9 +276,14 @@ class SecondCallerFirstLock:
         self._local.attempt = attempt
         if attempt == 1:
             self.first_waiting.set()
-            if self.second_attempted.wait(1.0):
-                if not self.second_finished.wait(1.0):
-                    raise TimeoutError("second lock caller did not finish")
+            deadline = time.monotonic() + 5.0
+            while not self.release_first.wait(0.01):
+                if self.second_attempted.is_set():
+                    if not self.second_finished.wait(1.0):
+                        raise TimeoutError("second lock caller did not finish")
+                    break
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("first lock caller was not released")
         elif attempt == 2:
             self.second_attempted.set()
         return self
@@ -1279,6 +1285,18 @@ class MultiStreamPredictionServiceTest(unittest.TestCase):
         self.assertEqual(stats["active_streams"], 0)
 
     def test_same_stream_is_serialized_while_different_streams_can_overlap(self) -> None:
+        overlap_barrier = threading.Barrier(2)
+
+        class OverlapPipeline(FakePipeline):
+            def update(self, frame: FrameDetections) -> list[str]:
+                self.probe.enter()
+                try:
+                    overlap_barrier.wait(timeout=2.0)
+                    self.frames_processed += 1
+                    return [frame.session_id]
+                finally:
+                    self.probe.leave()
+
         with tempfile.TemporaryDirectory() as tmp:
             service, probe = self._build_fake_service(Path(tmp))
             self.assertIsNotNone(service)
@@ -1292,15 +1310,25 @@ class MultiStreamPredictionServiceTest(unittest.TestCase):
                 [future.result() for future in same_stream]
             self.assertEqual(probe.max_active, 1)
 
-            probe.max_active = 0
+            overlap_service, overlap_probe = self._build_fake_service(
+                Path(tmp),
+                pipeline_type=OverlapPipeline,
+            )
+            self.assertIsNotNone(overlap_service)
+            if overlap_service is None:
+                return
             with ThreadPoolExecutor(max_workers=2) as executor:
                 different_streams = [
-                    executor.submit(service.update, stream_id, make_frame(stream_id, 0))
+                    executor.submit(
+                        overlap_service.update,
+                        stream_id,
+                        make_frame(stream_id, 0),
+                    )
                     for stream_id in ("camera_b", "camera_c")
                 ]
                 [future.result() for future in different_streams]
 
-        self.assertEqual(probe.max_active, 2)
+        self.assertEqual(overlap_probe.max_active, 2)
 
     def test_same_stream_updates_follow_service_admission_order(self) -> None:
         observed_frames: list[int] = []
@@ -1343,9 +1371,13 @@ class MultiStreamPredictionServiceTest(unittest.TestCase):
                     self.assertTrue(
                         service._condition.wait_for(
                             lambda: service._active_operations == 2,
-                            timeout=1.0,
+                            timeout=2.0,
                         )
                     )
+                try:
+                    self.assertFalse(unfair_lock.second_attempted.wait(0.1))
+                finally:
+                    unfair_lock.release_first.set()
                 self.assertEqual(first.result(timeout=3.0), ["camera_a_session"])
                 self.assertEqual(second.result(timeout=3.0), ["camera_a_session"])
 
@@ -1390,9 +1422,13 @@ class MultiStreamPredictionServiceTest(unittest.TestCase):
                     self.assertTrue(
                         service._condition.wait_for(
                             lambda: service._active_operations == 2,
-                            timeout=1.0,
+                            timeout=2.0,
                         )
                     )
+                try:
+                    self.assertFalse(unfair_lock.second_attempted.wait(0.1))
+                finally:
+                    unfair_lock.release_first.set()
                 self.assertTrue(reset.result(timeout=3.0))
                 self.assertEqual(update.result(timeout=3.0), ["camera_a_session"])
 
