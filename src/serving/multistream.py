@@ -8,6 +8,7 @@ from typing import Any, Callable
 from src.data.structures import FrameDetections, TrajectoryPrediction
 from src.serving.model_runtime import PredictionModelRuntime
 from src.serving.pipeline import MotionPredictionPipeline, PredictionPipelineConfig
+from src.serving.runtime import StreamInputError
 
 
 class StreamCapacityError(RuntimeError):
@@ -16,6 +17,12 @@ class StreamCapacityError(RuntimeError):
 
 class MultiStreamServiceClosedError(RuntimeError):
     pass
+
+
+def _completed_event() -> threading.Event:
+    event = threading.Event()
+    event.set()
+    return event
 
 
 @dataclass(slots=True)
@@ -37,6 +44,7 @@ class MultiStreamServiceConfig:
 class _StreamSlot:
     pipeline: Any
     lock: threading.RLock = field(default_factory=threading.RLock)
+    turn_tail: threading.Event = field(default_factory=_completed_event)
     created_at: float = 0.0
     last_activity: float = 0.0
     in_flight: int = 0
@@ -44,6 +52,8 @@ class _StreamSlot:
     successful_updates: int = 0
     failed_updates: int = 0
     predictions_emitted: int = 0
+    quarantined: bool = False
+    quarantine_error: Exception | None = None
 
 
 class MultiStreamPredictionService:
@@ -99,6 +109,8 @@ class MultiStreamPredictionService:
         retired_slots: list[tuple[str, _StreamSlot]] = []
         operation_started = False
         slot: _StreamSlot | None = None
+        predecessor: threading.Event | None = None
+        completion: threading.Event | None = None
         try:
             with self._condition:
                 self._begin_operation_locked()
@@ -135,9 +147,9 @@ class MultiStreamPredictionService:
                         self._max_active_streams,
                         len(self._slots),
                     )
-                slot.in_flight += 1
                 slot.updates_received += 1
                 slot.last_activity = now
+                predecessor, completion = self._begin_slot_turn_locked(slot)
         except Exception:
             for _, retired_slot in retired_slots:
                 try:
@@ -149,6 +161,12 @@ class MultiStreamPredictionService:
                     self._finish_operation_locked()
             raise
 
+        if slot is None or predecessor is None or completion is None:
+            with self._condition:
+                self._finish_operation_locked()
+            raise RuntimeError("stream turn was not initialized")
+
+        cleanup_attempted = False
         try:
             reset_errors: list[Exception] = []
             for _, retired_slot in retired_slots:
@@ -161,10 +179,23 @@ class MultiStreamPredictionService:
                     f"{len(reset_errors)} pipeline reset(s) failed during idle eviction"
                 ) from reset_errors[0]
 
-            if slot is None:
-                raise RuntimeError("stream slot was not initialized")
+            predecessor.wait()
             with slot.lock:
-                predictions = slot.pipeline.update(frame)
+                if slot.quarantined:
+                    error = RuntimeError(
+                        f"stream {normalized!r} pipeline is quarantined after reset failure"
+                    )
+                    if slot.quarantine_error is not None:
+                        raise error from slot.quarantine_error
+                    raise error
+                try:
+                    predictions = slot.pipeline.update(frame)
+                except StreamInputError:
+                    raise
+                except Exception as exc:
+                    cleanup_attempted = True
+                    self._reset_pipeline_after_failure_locked(slot, exc)
+                    raise
             for prediction in predictions:
                 if isinstance(prediction, TrajectoryPrediction):
                     prediction.metadata = {
@@ -172,16 +203,20 @@ class MultiStreamPredictionService:
                         "stream_id": normalized,
                     }
             completed_at = float(self._clock())
-        except Exception:
+        except Exception as exc:
+            if (
+                not isinstance(exc, StreamInputError)
+                and not cleanup_attempted
+                and not slot.quarantined
+            ):
+                cleanup_attempted = True
+                with slot.lock:
+                    self._reset_pipeline_after_failure_locked(slot, exc)
             try:
                 failed_at = float(self._clock())
             except Exception:
-                failed_at = slot.last_activity if slot is not None else now
-            failed_slot: _StreamSlot | None = None
+                failed_at = slot.last_activity
             with self._condition:
-                if slot is None:
-                    self._finish_operation_locked()
-                    raise
                 slot.in_flight -= 1
                 slot.failed_updates += 1
                 slot.last_activity = failed_at
@@ -193,31 +228,33 @@ class MultiStreamPredictionService:
                 ):
                     self._slots.pop(normalized)
                     self._failed_stream_initializations += 1
-                    failed_slot = slot
-            try:
-                if failed_slot is not None:
-                    try:
-                        self._reset_slot(failed_slot)
-                    except Exception:
-                        pass
-            finally:
-                with self._condition:
-                    self._finish_operation_locked()
+                elif (
+                    slot.quarantined
+                    and slot.in_flight == 0
+                    and self._slots.get(normalized) is slot
+                ):
+                    self._slots.pop(normalized)
             raise
-        with self._condition:
-            slot.in_flight -= 1
-            slot.successful_updates += 1
-            slot.predictions_emitted += len(predictions)
-            slot.last_activity = completed_at
-            self._successful_updates += 1
-            self._predictions_emitted += len(predictions)
-            self._finish_operation_locked()
-        return predictions
+        else:
+            with self._condition:
+                slot.in_flight -= 1
+                slot.successful_updates += 1
+                slot.predictions_emitted += len(predictions)
+                slot.last_activity = completed_at
+                self._successful_updates += 1
+                self._predictions_emitted += len(predictions)
+            return predictions
+        finally:
+            completion.set()
+            with self._condition:
+                self._finish_operation_locked()
 
     def reset_stream(self, stream_id: str) -> bool:
         normalized = self._normalize_stream_id(stream_id)
         operation_started = False
         slot: _StreamSlot | None = None
+        predecessor: threading.Event | None = None
+        completion: threading.Event | None = None
         try:
             with self._condition:
                 self._begin_operation_locked()
@@ -225,9 +262,18 @@ class MultiStreamPredictionService:
                 slot = self._slots.get(normalized)
                 if slot is None:
                     return False
-                slot.in_flight += 1
+                predecessor, completion = self._begin_slot_turn_locked(slot)
+            predecessor.wait()
             with slot.lock:
-                slot.pipeline.reset()
+                try:
+                    slot.pipeline.reset()
+                except Exception as exc:
+                    slot.quarantined = True
+                    slot.quarantine_error = exc
+                    raise
+                else:
+                    slot.quarantined = False
+                    slot.quarantine_error = None
             return True
         finally:
             if operation_started:
@@ -237,10 +283,20 @@ class MultiStreamPredictionService:
                     except Exception:
                         finished_at = slot.last_activity
                 with self._condition:
-                    if slot is not None:
-                        slot.in_flight -= 1
-                        slot.last_activity = finished_at
-                    self._finish_operation_locked()
+                    try:
+                        if slot is not None:
+                            slot.in_flight -= 1
+                            slot.last_activity = finished_at
+                            if (
+                                slot.quarantined
+                                and slot.in_flight == 0
+                                and self._slots.get(normalized) is slot
+                            ):
+                                self._slots.pop(normalized)
+                    finally:
+                        if completion is not None:
+                            completion.set()
+                        self._finish_operation_locked()
 
     def remove_stream(self, stream_id: str) -> bool:
         normalized = self._normalize_stream_id(stream_id)
@@ -391,6 +447,34 @@ class MultiStreamPredictionService:
         if self._active_operations < 0:
             raise RuntimeError("active operation count became negative")
         self._condition.notify_all()
+
+    @staticmethod
+    def _begin_slot_turn_locked(
+        slot: _StreamSlot,
+    ) -> tuple[threading.Event, threading.Event]:
+        completion = threading.Event()
+        predecessor = slot.turn_tail
+        slot.turn_tail = completion
+        slot.in_flight += 1
+        return predecessor, completion
+
+    @staticmethod
+    def _reset_pipeline_after_failure_locked(
+        slot: _StreamSlot,
+        update_error: Exception,
+    ) -> None:
+        try:
+            slot.pipeline.reset()
+        except Exception as reset_error:
+            slot.quarantined = True
+            slot.quarantine_error = reset_error
+            update_error.add_note(
+                "pipeline reset failed after update error: "
+                f"{type(reset_error).__name__}: {reset_error}"
+            )
+        else:
+            slot.quarantined = False
+            slot.quarantine_error = None
 
     @staticmethod
     def _reset_slot(slot: _StreamSlot) -> None:

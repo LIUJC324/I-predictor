@@ -202,6 +202,36 @@ class BlockingFakePipeline(FakePipeline):
         super().reset()
 
 
+class SecondCallerFirstLock:
+    """Test lock that deterministically lets its second waiter enter first."""
+
+    def __init__(self) -> None:
+        self._guard = threading.Lock()
+        self._local = threading.local()
+        self._attempts = 0
+        self.first_waiting = threading.Event()
+        self.second_attempted = threading.Event()
+        self.second_finished = threading.Event()
+
+    def __enter__(self) -> SecondCallerFirstLock:
+        with self._guard:
+            self._attempts += 1
+            attempt = self._attempts
+        self._local.attempt = attempt
+        if attempt == 1:
+            self.first_waiting.set()
+            if self.second_attempted.wait(1.0):
+                if not self.second_finished.wait(1.0):
+                    raise TimeoutError("second lock caller did not finish")
+        elif attempt == 2:
+            self.second_attempted.set()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        if self._local.attempt == 2:
+            self.second_finished.set()
+
+
 class SharedPredictionRuntimeTest(unittest.TestCase):
     def test_prediction_model_runtime_is_public(self) -> None:
         self.assertTrue(hasattr(serving_api, "PredictionModelRuntime"))
@@ -652,6 +682,322 @@ class MultiStreamPredictionServiceTest(unittest.TestCase):
                 [future.result() for future in different_streams]
 
         self.assertEqual(probe.max_active, 2)
+
+    def test_same_stream_updates_follow_service_admission_order(self) -> None:
+        observed_frames: list[int] = []
+
+        class RecordingPipeline(FakePipeline):
+            def update(self, frame: FrameDetections) -> list[str]:
+                observed_frames.append(frame.frame_index)
+                return super().update(frame)
+
+        pipelines: list[FakePipeline] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            service, _ = self._build_fake_service(
+                Path(tmp),
+                pipeline_registry=pipelines,
+                pipeline_type=RecordingPipeline,
+            )
+            self.assertIsNotNone(service)
+            if service is None:
+                return
+            service.update("camera_a", make_frame("camera_a", 0))
+            observed_frames.clear()
+
+            unfair_lock = SecondCallerFirstLock()
+            with service._condition:
+                service._slots["camera_a"].lock = unfair_lock
+
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                first = executor.submit(
+                    service.update,
+                    "camera_a",
+                    make_frame("camera_a", 1),
+                )
+                self.assertTrue(unfair_lock.first_waiting.wait(1.0))
+                second = executor.submit(
+                    service.update,
+                    "camera_a",
+                    make_frame("camera_a", 2),
+                )
+                with service._condition:
+                    self.assertTrue(
+                        service._condition.wait_for(
+                            lambda: service._active_operations == 2,
+                            timeout=1.0,
+                        )
+                    )
+                self.assertEqual(first.result(timeout=3.0), ["camera_a_session"])
+                self.assertEqual(second.result(timeout=3.0), ["camera_a_session"])
+
+        self.assertEqual(observed_frames, [1, 2])
+
+    def test_reset_stream_and_update_share_service_admission_order(self) -> None:
+        event_log: list[str] = []
+
+        class RecordingPipeline(FakePipeline):
+            def update(self, frame: FrameDetections) -> list[str]:
+                event_log.append(f"update_{frame.frame_index}")
+                return super().update(frame)
+
+            def reset(self) -> None:
+                event_log.append("reset")
+                super().reset()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service, _ = self._build_fake_service(
+                Path(tmp),
+                pipeline_type=RecordingPipeline,
+            )
+            self.assertIsNotNone(service)
+            if service is None:
+                return
+            service.update("camera_a", make_frame("camera_a", 0))
+            event_log.clear()
+
+            unfair_lock = SecondCallerFirstLock()
+            with service._condition:
+                service._slots["camera_a"].lock = unfair_lock
+
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                reset = executor.submit(service.reset_stream, "camera_a")
+                self.assertTrue(unfair_lock.first_waiting.wait(1.0))
+                update = executor.submit(
+                    service.update,
+                    "camera_a",
+                    make_frame("camera_a", 1),
+                )
+                with service._condition:
+                    self.assertTrue(
+                        service._condition.wait_for(
+                            lambda: service._active_operations == 2,
+                            timeout=1.0,
+                        )
+                    )
+                self.assertTrue(reset.result(timeout=3.0))
+                self.assertEqual(update.result(timeout=3.0), ["camera_a_session"])
+
+        self.assertEqual(event_log, ["reset", "update_1"])
+
+    def test_unexpected_failure_resets_before_next_admitted_same_stream_update(
+        self,
+    ) -> None:
+        first_started = threading.Event()
+        release_first = threading.Event()
+        event_log: list[str] = []
+
+        class DirtyFailingPipeline(FakePipeline):
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                super().__init__(*args, **kwargs)
+                self.dirty = False
+
+            def update(self, frame: FrameDetections) -> list[str]:
+                if frame.frame_index == 0:
+                    self.dirty = True
+                    event_log.append("dirty")
+                    first_started.set()
+                    if not release_first.wait(2.0):
+                        raise TimeoutError("dirty update was not released")
+                    raise RuntimeError("unexpected dirty failure")
+                if self.dirty:
+                    raise RuntimeError("dirty pipeline was reused")
+                event_log.append("clean")
+                self.frames_processed += 1
+                return [frame.session_id]
+
+            def reset(self) -> None:
+                event_log.append("reset")
+                self.dirty = False
+                super().reset()
+
+        pipelines: list[FakePipeline] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            service, _ = self._build_fake_service(
+                Path(tmp),
+                pipeline_registry=pipelines,
+                pipeline_type=DirtyFailingPipeline,
+            )
+            self.assertIsNotNone(service)
+            if service is None:
+                return
+
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                first = executor.submit(
+                    service.update,
+                    "camera_a",
+                    make_frame("camera_a", 0),
+                )
+                try:
+                    self.assertTrue(first_started.wait(1.0))
+                    second = executor.submit(
+                        service.update,
+                        "camera_a",
+                        make_frame("camera_a", 1),
+                    )
+                    with service._condition:
+                        self.assertTrue(
+                            service._condition.wait_for(
+                                lambda: service._active_operations == 2,
+                                timeout=1.0,
+                            )
+                        )
+                    release_first.set()
+                    with self.assertRaisesRegex(
+                        RuntimeError,
+                        "unexpected dirty failure",
+                    ):
+                        first.result(timeout=2.0)
+                    self.assertEqual(
+                        second.result(timeout=2.0),
+                        ["camera_a_session"],
+                    )
+                finally:
+                    release_first.set()
+
+        self.assertEqual(event_log, ["dirty", "reset", "clean"])
+        self.assertEqual(pipelines[0].reset_count, 1)
+
+    def test_reset_failure_quarantines_pipeline_and_preserves_update_error(
+        self,
+    ) -> None:
+        first_started = threading.Event()
+        release_first = threading.Event()
+
+        class ResetFailingPipeline(FakePipeline):
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                super().__init__(*args, **kwargs)
+                self.dirty = False
+                self.update_frames: list[int] = []
+
+            def update(self, frame: FrameDetections) -> list[str]:
+                self.update_frames.append(frame.frame_index)
+                if frame.frame_index == 0:
+                    self.dirty = True
+                    first_started.set()
+                    if not release_first.wait(2.0):
+                        raise TimeoutError("dirty update was not released")
+                    raise RuntimeError("primary update failure")
+                if self.dirty:
+                    raise RuntimeError("quarantined pipeline was reused")
+                self.frames_processed += 1
+                return [frame.session_id]
+
+            def reset(self) -> None:
+                self.reset_count += 1
+                raise ValueError("reset cleanup failed")
+
+        pipelines: list[FakePipeline] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            service, _ = self._build_fake_service(
+                Path(tmp),
+                pipeline_registry=pipelines,
+                pipeline_type=ResetFailingPipeline,
+            )
+            self.assertIsNotNone(service)
+            if service is None:
+                return
+
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                first = executor.submit(
+                    service.update,
+                    "camera_a",
+                    make_frame("camera_a", 0),
+                )
+                try:
+                    self.assertTrue(first_started.wait(1.0))
+                    second = executor.submit(
+                        service.update,
+                        "camera_a",
+                        make_frame("camera_a", 1),
+                    )
+                    with service._condition:
+                        self.assertTrue(
+                            service._condition.wait_for(
+                                lambda: service._active_operations == 2,
+                                timeout=1.0,
+                            )
+                        )
+                    release_first.set()
+                    with self.assertRaisesRegex(
+                        RuntimeError,
+                        "primary update failure",
+                    ) as first_error:
+                        first.result(timeout=2.0)
+                    with self.assertRaisesRegex(
+                        RuntimeError,
+                        "pipeline is quarantined",
+                    ) as second_error:
+                        second.result(timeout=2.0)
+                finally:
+                    release_first.set()
+
+            self.assertTrue(
+                any(
+                    "pipeline reset failed after update error" in note
+                    for note in getattr(first_error.exception, "__notes__", [])
+                )
+            )
+            self.assertIsInstance(second_error.exception.__cause__, ValueError)
+            self.assertEqual(pipelines[0].update_frames, [0])
+            self.assertEqual(pipelines[0].reset_count, 1)
+            self.assertEqual(service.runtime_stats()["active_streams"], 0)
+
+            self.assertEqual(
+                service.update("camera_a", make_frame("camera_a", 2)),
+                ["camera_a_session"],
+            )
+
+        self.assertEqual(len(pipelines), 2)
+        self.assertEqual(pipelines[1].update_frames, [2])
+
+    def test_frame_order_rejection_does_not_reset_existing_stream(self) -> None:
+        class FrameOrderPipeline(FakePipeline):
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                super().__init__(*args, **kwargs)
+                self.last_frame_index: int | None = None
+
+            def update(self, frame: FrameDetections) -> list[str]:
+                if (
+                    self.last_frame_index is not None
+                    and frame.frame_index <= self.last_frame_index
+                ):
+                    raise serving_api.FrameOrderError(
+                        "frame index did not increase",
+                        code="frame_order",
+                    )
+                self.last_frame_index = frame.frame_index
+                self.frames_processed += 1
+                return [frame.session_id]
+
+            def reset(self) -> None:
+                self.last_frame_index = None
+                super().reset()
+
+        pipelines: list[FakePipeline] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            service, _ = self._build_fake_service(
+                Path(tmp),
+                pipeline_registry=pipelines,
+                pipeline_type=FrameOrderPipeline,
+            )
+            self.assertIsNotNone(service)
+            if service is None:
+                return
+
+            self.assertEqual(
+                service.update("camera_a", make_frame("camera_a", 1)),
+                ["camera_a_session"],
+            )
+            with self.assertRaises(serving_api.FrameOrderError):
+                service.update("camera_a", make_frame("camera_a", 0))
+            self.assertEqual(pipelines[0].reset_count, 0)
+            self.assertEqual(
+                service.update("camera_a", make_frame("camera_a", 2)),
+                ["camera_a_session"],
+            )
+
+        self.assertEqual(pipelines[0].reset_count, 0)
+        self.assertEqual(pipelines[0].frames_processed, 2)
 
     def test_stream_failure_is_isolated_and_visible_in_service_stats(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
