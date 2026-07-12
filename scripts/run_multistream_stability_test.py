@@ -140,6 +140,17 @@ def _metric_int(metrics: dict[str, Any], key: str, default: int = -1) -> int:
         return default
 
 
+def _metric_float(
+    metrics: dict[str, Any],
+    key: str,
+    default: float = float("nan"),
+) -> float:
+    try:
+        return float(metrics.get(key, default))
+    except (TypeError, ValueError):
+        return default
+
+
 def _valid_snapshot_timestamps(metrics: dict[str, Any]) -> bool:
     if "snapshot_started_at" not in metrics or "snapshot_finished_at" not in metrics:
         return False
@@ -153,6 +164,35 @@ def _valid_snapshot_timestamps(metrics: dict[str, Any]) -> bool:
         and math.isfinite(finished_at)
         and finished_at >= started_at
     )
+
+
+def _validate_worker_threads(raw: Any, *, stream_count: int) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
+        raise ValueError("worker_threads must be a positive integer")
+    worker_threads = raw
+    if worker_threads < stream_count:
+        raise ValueError(
+            "worker_threads must be >= configured stream count "
+            f"({worker_threads} < {stream_count})"
+        )
+    return worker_threads
+
+
+def _nonnegative_finite_gate(
+    gates: dict[str, Any],
+    key: str,
+    failures: list[str],
+) -> float | None:
+    try:
+        value = float(gates[key])
+    except (KeyError, TypeError, ValueError):
+        value = float("nan")
+    if not math.isfinite(value) or value < 0.0:
+        failures.append(
+            f"{key} gate: expected finite non-negative value, got {value}"
+        )
+        return None
+    return value
 
 
 def _validate_fault_injection(
@@ -270,6 +310,11 @@ def evaluate_multistream_stability(
         failures.append(f"capacity_rejections: {capacity_rejections} != 0")
 
     expected_streams = int(gates.get("expected_streams", 0))
+    worker_threads = _metric_int(metrics, "worker_threads")
+    if worker_threads < expected_streams:
+        failures.append(
+            f"worker_threads: {worker_threads} < expected_streams {expected_streams}"
+        )
     active_streams = int(metrics.get("active_streams", -1))
     max_active_streams = int(metrics.get("max_active_streams", -1))
     if active_streams != expected_streams:
@@ -297,26 +342,52 @@ def evaluate_multistream_stability(
             f"{missing_stream_id_predictions} != 0"
         )
 
-    processing_fps = float(metrics.get("processing_fps", 0.0))
-    min_processing_fps = float(gates.get("min_processing_fps", 0.0))
-    if processing_fps + 1e-9 < min_processing_fps:
+    processing_fps = _metric_float(metrics, "processing_fps")
+    min_processing_fps = _nonnegative_finite_gate(
+        gates,
+        "min_processing_fps",
+        failures,
+    )
+    if not math.isfinite(processing_fps) or (
+        min_processing_fps is not None
+        and processing_fps + 1e-9 < min_processing_fps
+    ):
         failures.append(
-            f"processing_fps: {processing_fps:.3f} < {min_processing_fps:.3f}"
+            "processing_fps: expected finite value >= "
+            f"{min_processing_fps}, got {processing_fps}"
         )
-    rss_growth = float(metrics.get("rss_peak_growth_mb", float("inf")))
-    max_rss_growth = float(gates.get("max_rss_growth_mb", float("inf")))
-    if rss_growth > max_rss_growth + 1e-9:
+    rss_growth = _metric_float(metrics, "rss_peak_growth_mb")
+    max_rss_growth = _nonnegative_finite_gate(
+        gates,
+        "max_rss_growth_mb",
+        failures,
+    )
+    if not math.isfinite(rss_growth) or (
+        max_rss_growth is not None
+        and rss_growth > max_rss_growth + 1e-9
+    ):
         failures.append(
-            f"rss_peak_growth_mb: {rss_growth:.3f} > {max_rss_growth:.3f}"
+            "rss_peak_growth_mb: expected finite value <= "
+            f"{max_rss_growth}, got {rss_growth}"
         )
     gpu_growth_raw = metrics.get("gpu_peak_growth_mb")
-    max_gpu_growth_raw = gates.get("max_gpu_growth_mb")
-    if gpu_growth_raw is not None and max_gpu_growth_raw is not None:
-        gpu_growth = float(gpu_growth_raw)
-        max_gpu_growth = float(max_gpu_growth_raw)
-        if gpu_growth > max_gpu_growth + 1e-9:
+    max_gpu_growth = _nonnegative_finite_gate(
+        gates,
+        "max_gpu_growth_mb",
+        failures,
+    )
+    if gpu_growth_raw is not None:
+        try:
+            gpu_growth = float(gpu_growth_raw)
+        except (TypeError, ValueError):
+            gpu_growth = float("nan")
+        if not math.isfinite(gpu_growth) or (
+            max_gpu_growth is not None
+            and gpu_growth > max_gpu_growth + 1e-9
+        ):
             failures.append(
-                f"gpu_peak_growth_mb: {gpu_growth:.3f} > {max_gpu_growth:.3f}"
+                "gpu_peak_growth_mb: expected finite value <= "
+                f"{max_gpu_growth}, got {gpu_growth}"
             )
 
     max_active_tracks_total = int(metrics.get("max_active_tracks_total", -1))
@@ -499,11 +570,12 @@ def evaluate_multistream_stability(
     }
 
 
-def run_multistream_stability(
+def _run_multistream_stability_unmanaged(
     config_path: Path,
     *,
     device_override: str | None = None,
     cycles_override: int | None = None,
+    _service_holder: dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
     try:
         import psutil
@@ -519,6 +591,10 @@ def run_multistream_stability(
         raise ValueError(
             f"config requires multistream, gates, and multistream.streams: {config_path}"
         )
+    workers = _validate_worker_threads(
+        multistream.get("worker_threads", len(stream_configs)),
+        stream_count=len(stream_configs),
+    )
     selection = resolve_runtime_checkpoint(
         project_root=PROJECT_ROOT,
         checkpoint=multistream.get("checkpoint"),
@@ -610,6 +686,8 @@ def run_multistream_stability(
             idle_timeout_seconds=float(multistream.get("idle_timeout_seconds", 0.0)),
         )
     )
+    if _service_holder is not None:
+        _service_holder["service"] = service
     process = psutil.Process()
     mb = 1024.0 * 1024.0
     rss_baseline_mb: float | None = None
@@ -625,7 +703,6 @@ def run_multistream_stability(
     fault_recoveries = 0
     isolated_faults = 0
     errors = []
-    workers = int(multistream.get("worker_threads", len(streams)))
     sample_interval = max(
         1,
         int(multistream.get("memory_sample_interval_rounds", 15)),
@@ -1025,6 +1102,7 @@ def run_multistream_stability(
     )
     metrics = {
         "cycles": cycles,
+        "worker_threads": workers,
         "expected_frames": expected_frames,
         "frames_processed": int(service_stats["successful_updates"]),
         "failed_updates": int(service_stats["failed_updates"]),
@@ -1093,6 +1171,38 @@ def run_multistream_stability(
     }
 
 
+def run_multistream_stability(
+    config_path: Path,
+    *,
+    device_override: str | None = None,
+    cycles_override: int | None = None,
+) -> Dict[str, Any]:
+    service_holder: dict[str, Any] = {}
+    try:
+        report = _run_multistream_stability_unmanaged(
+            config_path,
+            device_override=device_override,
+            cycles_override=cycles_override,
+            _service_holder=service_holder,
+        )
+    except BaseException as exc:
+        service = service_holder.get("service")
+        if service is not None:
+            try:
+                service.close()
+            except BaseException as cleanup_exc:
+                exc.add_note(
+                    "multi-stream service cleanup failed: "
+                    f"{type(cleanup_exc).__name__}: {cleanup_exc}"
+                )
+        raise
+
+    service = service_holder.get("service")
+    if service is not None:
+        service.close()
+    return report
+
+
 def _render_markdown(report: Dict[str, Any]) -> str:
     metrics = report["metrics"]
     lines = [
@@ -1122,6 +1232,24 @@ def _render_markdown(report: Dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _write_report_outputs(
+    report: Dict[str, Any],
+    output_json: Path,
+    output_md: Path,
+) -> None:
+    serialized_json = json.dumps(
+        report,
+        ensure_ascii=False,
+        indent=2,
+        allow_nan=False,
+    )
+    rendered_markdown = _render_markdown(report)
+    output_json.parent.mkdir(parents=True, exist_ok=True)
+    output_md.parent.mkdir(parents=True, exist_ok=True)
+    output_json.write_text(serialized_json, encoding="utf-8")
+    output_md.write_text(rendered_markdown, encoding="utf-8")
+
+
 def main() -> None:
     args = parse_args()
     report = run_multistream_stability(
@@ -1143,12 +1271,7 @@ def main() -> None:
     output_md = (
         args.output_md or output_dir / "multistream_stability_report.md"
     ).resolve()
-    output_json.parent.mkdir(parents=True, exist_ok=True)
-    output_json.write_text(
-        json.dumps(report, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    output_md.write_text(_render_markdown(report), encoding="utf-8")
+    _write_report_outputs(report, output_json, output_md)
     print(
         json.dumps(
             {
@@ -1162,6 +1285,7 @@ def main() -> None:
             },
             ensure_ascii=False,
             indent=2,
+            allow_nan=False,
         )
     )
     if report["status"] != "pass":

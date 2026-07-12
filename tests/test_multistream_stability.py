@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import json
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 def load_multistream_stability_module():
@@ -76,6 +79,7 @@ def passing_metrics() -> dict[str, object]:
         "model_load_count": 1,
         "inference_failures": 0,
         "missing_stream_id_predictions": 0,
+        "worker_threads": 3,
         "processing_fps": 30.0,
         "rss_peak_growth_mb": 2.0,
         "gpu_peak_growth_mb": 1.0,
@@ -120,6 +124,19 @@ def gates() -> dict[str, object]:
         "min_isolated_faults": 1,
         "require_shared_runtime_identity": True,
         "require_quiescent_snapshot": True,
+    }
+
+
+def passing_report() -> dict[str, object]:
+    return {
+        "status": "pass",
+        "failures": [],
+        "checkpoint_resolution": {
+            "profile_id": "test-profile",
+            "checkpoint_id": "test-checkpoint",
+        },
+        "device": "cpu",
+        "metrics": passing_metrics(),
     }
 
 
@@ -193,6 +210,48 @@ class MultiStreamStabilityEvaluationTest(unittest.TestCase):
             "cycle_reproducibility",
         ):
             self.assertTrue(any(signal in item for item in result["failures"]), signal)
+
+    def test_rejects_non_finite_throughput_and_resource_metrics(self) -> None:
+        for key in (
+            "processing_fps",
+            "rss_peak_growth_mb",
+            "gpu_peak_growth_mb",
+        ):
+            for value in (float("nan"), float("inf"), float("-inf")):
+                metrics = passing_metrics()
+                metrics[key] = value
+                with self.subTest(key=key, value=value):
+                    self.assert_gate_fails(metrics, key)
+
+    def test_rejects_non_finite_or_negative_numeric_gates(self) -> None:
+        for key in (
+            "min_processing_fps",
+            "max_rss_growth_mb",
+            "max_gpu_growth_mb",
+        ):
+            for value in (
+                float("nan"),
+                float("inf"),
+                float("-inf"),
+                -1.0,
+            ):
+                invalid_gates = gates()
+                invalid_gates[key] = value
+
+                result = self.evaluate(passing_metrics(), invalid_gates)
+
+                with self.subTest(key=key, value=value):
+                    self.assertEqual(result["status"], "fail")
+                    self.assertTrue(
+                        any(f"{key} gate" in item for item in result["failures"]),
+                        result["failures"],
+                    )
+
+    def test_rejects_worker_pool_smaller_than_expected_stream_count(self) -> None:
+        metrics = passing_metrics()
+        metrics["worker_threads"] = 1
+
+        self.assert_gate_fails(metrics, "worker_threads")
 
     def test_per_stream_gate_fails_closed_for_missing_or_changed_evidence(self) -> None:
         mutations = []
@@ -527,6 +586,22 @@ class FaultConfigurationAndLifecycleTest(unittest.TestCase):
                 required=True,
             )
 
+    def test_worker_configuration_requires_one_worker_per_stream(self) -> None:
+        validate = getattr(self.module, "_validate_worker_threads", None)
+        self.assertIsNotNone(validate, "_validate_worker_threads is missing")
+        if validate is None:
+            return
+
+        self.assertEqual(validate(3, stream_count=3), 3)
+        with self.assertRaisesRegex(ValueError, "worker_threads"):
+            validate(1, stream_count=3)
+        for value in (True, 3.5, 0):
+            with self.subTest(value=value), self.assertRaisesRegex(
+                ValueError,
+                "worker_threads",
+            ):
+                validate(value, stream_count=0)
+
     def test_fault_recovery_requires_the_expected_frame_order_observation(self) -> None:
         is_expected = getattr(
             self.module,
@@ -632,6 +707,141 @@ class FaultConfigurationAndLifecycleTest(unittest.TestCase):
             expected_fault_rejections=0,
         )
         self.assertTrue(all(value == 0 for key, value in second_cycle.items() if key != "normalized_session_id"))
+
+
+class RunnerLifecycleAndOutputTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.module = load_multistream_stability_module()
+        if cls.module is None:
+            raise AssertionError("multi-stream stability runner is missing")
+
+    def test_service_is_closed_on_success_and_close_failure_is_propagated(self) -> None:
+        unmanaged = getattr(
+            self.module,
+            "_run_multistream_stability_unmanaged",
+            None,
+        )
+        self.assertIsNotNone(
+            unmanaged,
+            "_run_multistream_stability_unmanaged is missing",
+        )
+        if unmanaged is None:
+            return
+
+        class FakeService:
+            def __init__(self, close_error: Exception | None = None) -> None:
+                self.close_calls = 0
+                self.close_error = close_error
+
+            def close(self) -> None:
+                self.close_calls += 1
+                if self.close_error is not None:
+                    raise self.close_error
+
+        service = FakeService()
+
+        def succeeds(*args, _service_holder, **kwargs):
+            _service_holder["service"] = service
+            return {"status": "pass"}
+
+        with mock.patch.object(
+            self.module,
+            "_run_multistream_stability_unmanaged",
+            side_effect=succeeds,
+        ):
+            result = self.module.run_multistream_stability(Path("unused.yaml"))
+
+        self.assertEqual(result, {"status": "pass"})
+        self.assertEqual(service.close_calls, 1)
+
+        close_error = RuntimeError("close failed")
+        failing_service = FakeService(close_error)
+
+        def succeeds_but_close_fails(*args, _service_holder, **kwargs):
+            _service_holder["service"] = failing_service
+            return {"status": "pass"}
+
+        with mock.patch.object(
+            self.module,
+            "_run_multistream_stability_unmanaged",
+            side_effect=succeeds_but_close_fails,
+        ), self.assertRaisesRegex(RuntimeError, "close failed"):
+            self.module.run_multistream_stability(Path("unused.yaml"))
+        self.assertEqual(failing_service.close_calls, 1)
+
+    def test_service_close_preserves_original_workload_exception(self) -> None:
+        unmanaged = getattr(
+            self.module,
+            "_run_multistream_stability_unmanaged",
+            None,
+        )
+        self.assertIsNotNone(
+            unmanaged,
+            "_run_multistream_stability_unmanaged is missing",
+        )
+        if unmanaged is None:
+            return
+
+        primary_error = RuntimeError("workload failed")
+        close_error = ValueError("cleanup failed")
+
+        class FakeService:
+            close_calls = 0
+
+            def close(self) -> None:
+                self.close_calls += 1
+                raise close_error
+
+        service = FakeService()
+
+        def fails(*args, _service_holder, **kwargs):
+            _service_holder["service"] = service
+            raise primary_error
+
+        with mock.patch.object(
+            self.module,
+            "_run_multistream_stability_unmanaged",
+            side_effect=fails,
+        ), self.assertRaises(RuntimeError) as caught:
+            self.module.run_multistream_stability(Path("unused.yaml"))
+
+        self.assertIs(caught.exception, primary_error)
+        self.assertEqual(service.close_calls, 1)
+        self.assertTrue(
+            any("cleanup failed" in note for note in primary_error.__notes__)
+        )
+
+    def test_report_writer_creates_both_parents_and_rejects_nan(self) -> None:
+        write_outputs = getattr(self.module, "_write_report_outputs", None)
+        self.assertIsNotNone(write_outputs, "_write_report_outputs is missing")
+        if write_outputs is None:
+            return
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output_json = root / "json" / "nested" / "report.json"
+            output_md = root / "markdown" / "nested" / "report.md"
+
+            write_outputs(passing_report(), output_json, output_md)
+
+            self.assertEqual(
+                json.loads(output_json.read_text(encoding="utf-8"))["status"],
+                "pass",
+            )
+            self.assertIn(
+                "# 多流并发稳定性门禁",
+                output_md.read_text(encoding="utf-8"),
+            )
+
+            invalid_report = passing_report()
+            invalid_report["metrics"]["processing_fps"] = float("nan")
+            with self.assertRaises(ValueError):
+                write_outputs(
+                    invalid_report,
+                    root / "invalid" / "report.json",
+                    root / "invalid-md" / "report.md",
+                )
 
 
 if __name__ == "__main__":
