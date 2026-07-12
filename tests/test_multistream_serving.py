@@ -115,11 +115,15 @@ class FakePipeline:
         model_runtime: FakeModelRuntime,
         probe: PipelineConcurrencyProbe,
         fail_stream: str = "",
+        update_started: threading.Event | None = None,
+        release_update: threading.Event | None = None,
     ) -> None:
         self.config = config
         self.model_runtime = model_runtime
         self.probe = probe
         self.fail_stream = fail_stream
+        self.update_started = update_started
+        self.release_update = release_update
         self.stream_id = str(config.metadata["stream_id"])
         self.frames_processed = 0
         self.failures = 0
@@ -128,6 +132,10 @@ class FakePipeline:
     def update(self, frame: FrameDetections) -> list[str]:
         self.probe.enter()
         try:
+            if self.update_started is not None:
+                self.update_started.set()
+            if self.release_update is not None and not self.release_update.wait(2.0):
+                raise TimeoutError(f"stream {self.stream_id} update was not released")
             time.sleep(0.02)
             if self.stream_id == self.fail_stream:
                 self.failures += 1
@@ -147,6 +155,51 @@ class FakePipeline:
             "manual_resets": self.reset_count,
             "runtime_instance_id": self.model_runtime.runtime_instance_id,
         }
+
+
+class BlockingFakePipeline(FakePipeline):
+    def __init__(
+        self,
+        config: PredictionPipelineConfig,
+        *,
+        model_runtime: FakeModelRuntime,
+        probe: PipelineConcurrencyProbe,
+        entered_events: list[threading.Event],
+        release_events: list[threading.Event],
+        event_log: list[str],
+        **kwargs: object,
+    ) -> None:
+        super().__init__(
+            config,
+            model_runtime=model_runtime,
+            probe=probe,
+            **kwargs,
+        )
+        self.entered_events = entered_events
+        self.release_events = release_events
+        self.event_log = event_log
+        self.update_calls = 0
+
+    def update(self, frame: FrameDetections) -> list[str]:
+        self.probe.enter()
+        try:
+            self.update_calls += 1
+            call_number = self.update_calls
+            self.event_log.append(f"update_{call_number}_enter")
+            self.entered_events[call_number - 1].set()
+            if not self.release_events[call_number - 1].wait(2.0):
+                raise TimeoutError(
+                    f"stream {self.stream_id} update {call_number} was not released"
+                )
+            self.frames_processed += 1
+            self.event_log.append(f"update_{call_number}_exit")
+            return [frame.session_id]
+        finally:
+            self.probe.leave()
+
+    def reset(self) -> None:
+        self.event_log.append("reset")
+        super().reset()
 
 
 class SharedPredictionRuntimeTest(unittest.TestCase):
@@ -275,6 +328,11 @@ class MultiStreamPredictionServiceTest(unittest.TestCase):
         idle_timeout_seconds: float = 0.0,
         clock=lambda: 0.0,
         fail_stream: str = "",
+        pipeline_registry: list[FakePipeline] | None = None,
+        pipeline_type: type[FakePipeline] = FakePipeline,
+        pipeline_kwargs: dict[str, object] | None = None,
+        update_started: threading.Event | None = None,
+        release_update: threading.Event | None = None,
     ):
         service_type = getattr(serving_api, "MultiStreamPredictionService", None)
         config_type = getattr(serving_api, "MultiStreamServiceConfig", None)
@@ -287,12 +345,21 @@ class MultiStreamPredictionServiceTest(unittest.TestCase):
         runtime = FakeModelRuntime(checkpoint)
 
         def factory(config, *, model_runtime):
-            return FakePipeline(
+            kwargs = dict(pipeline_kwargs or {})
+            kwargs.update(
+                update_started=update_started,
+                release_update=release_update,
+            )
+            pipeline = pipeline_type(
                 config,
                 model_runtime=model_runtime,
                 probe=probe,
                 fail_stream=fail_stream,
+                **kwargs,
             )
+            if pipeline_registry is not None:
+                pipeline_registry.append(pipeline)
+            return pipeline
 
         service = service_type(
             config_type(
@@ -308,6 +375,259 @@ class MultiStreamPredictionServiceTest(unittest.TestCase):
             clock=clock,
         )
         return service, probe
+
+    def test_close_waits_for_two_admitted_same_stream_updates_and_no_update_runs_after_return(
+        self,
+    ) -> None:
+        entered_events = [threading.Event(), threading.Event()]
+        release_events = [threading.Event(), threading.Event()]
+        event_log: list[str] = []
+        pipelines: list[FakePipeline] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            service, _ = self._build_fake_service(
+                Path(tmp),
+                pipeline_registry=pipelines,
+                pipeline_type=BlockingFakePipeline,
+                pipeline_kwargs={
+                    "entered_events": entered_events,
+                    "release_events": release_events,
+                    "event_log": event_log,
+                },
+            )
+            self.assertIsNotNone(service)
+            if service is None:
+                return
+
+            with ThreadPoolExecutor(max_workers=3) as executor:
+                first_update = executor.submit(
+                    service.update,
+                    "camera_a",
+                    make_frame("camera_a", 0),
+                )
+                try:
+                    self.assertTrue(entered_events[0].wait(1.0))
+                    second_update = executor.submit(
+                        service.update,
+                        "camera_a",
+                        make_frame("camera_a", 1),
+                    )
+                    with service._condition:
+                        self.assertTrue(
+                            service._condition.wait_for(
+                                lambda: service._active_operations == 2,
+                                timeout=1.0,
+                            )
+                        )
+                    close_future = executor.submit(service.close)
+                    with service._condition:
+                        self.assertTrue(
+                            service._condition.wait_for(
+                                lambda: service._state == "closing",
+                                timeout=1.0,
+                            )
+                        )
+                    self.assertFalse(close_future.done())
+
+                    release_events[0].set()
+                    self.assertTrue(entered_events[1].wait(1.0))
+                    self.assertFalse(close_future.done())
+
+                    release_events[1].set()
+                    self.assertEqual(first_update.result(timeout=2.0), ["camera_a_session"])
+                    self.assertEqual(second_update.result(timeout=2.0), ["camera_a_session"])
+                    self.assertIsNone(close_future.result(timeout=2.0))
+                finally:
+                    for event in release_events:
+                        event.set()
+
+            pipeline = pipelines[0]
+            stats = service.runtime_stats()
+            self.assertEqual(pipeline.frames_processed, 2)
+            self.assertEqual(pipeline.reset_count, 1)
+            self.assertLess(event_log.index("update_1_exit"), event_log.index("reset"))
+            self.assertLess(event_log.index("update_2_exit"), event_log.index("reset"))
+            self.assertEqual(stats["service_state"], "closed")
+            self.assertEqual(stats["active_operations"], 0)
+            self.assertTrue(stats["closed"])
+
+            update_calls = pipeline.update_calls
+            with self.assertRaises(serving_api.MultiStreamServiceClosedError):
+                service.update("camera_a", make_frame("camera_a", 2))
+            self.assertEqual(pipeline.update_calls, update_calls)
+
+    def test_closing_rejects_new_updates_and_concurrent_close_resets_once(self) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+        pipelines: list[FakePipeline] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            service, _ = self._build_fake_service(
+                Path(tmp),
+                pipeline_registry=pipelines,
+                update_started=entered,
+                release_update=release,
+            )
+            self.assertIsNotNone(service)
+            if service is None:
+                return
+
+            with ThreadPoolExecutor(max_workers=3) as executor:
+                update_future = executor.submit(
+                    service.update,
+                    "camera_a",
+                    make_frame("camera_a"),
+                )
+                try:
+                    self.assertTrue(entered.wait(1.0))
+                    first_close = executor.submit(service.close)
+                    with service._condition:
+                        self.assertTrue(
+                            service._condition.wait_for(
+                                lambda: service._state == "closing",
+                                timeout=1.0,
+                            )
+                        )
+                    second_close = executor.submit(service.close)
+                    with service._condition:
+                        self.assertTrue(
+                            service._condition.wait_for(
+                                lambda: service._close_wait_count == 2,
+                                timeout=1.0,
+                            )
+                        )
+
+                    closed_error = serving_api.MultiStreamServiceClosedError
+                    mutators = (
+                        lambda: service.update("camera_b", make_frame("camera_b")),
+                        lambda: service.reset_stream("camera_a"),
+                        lambda: service.remove_stream("camera_a"),
+                        service.evict_idle,
+                    )
+                    for mutate in mutators:
+                        with self.assertRaises(closed_error):
+                            mutate()
+                    self.assertFalse(first_close.done())
+                    self.assertFalse(second_close.done())
+
+                    release.set()
+                    self.assertEqual(update_future.result(timeout=2.0), ["camera_a_session"])
+                    self.assertIsNone(first_close.result(timeout=2.0))
+                    self.assertIsNone(second_close.result(timeout=2.0))
+                finally:
+                    release.set()
+
+            stats = service.runtime_stats()
+            self.assertEqual(pipelines[0].reset_count, 1)
+            self.assertEqual(stats["service_state"], "closed")
+            self.assertEqual(stats["close_wait_count"], 2)
+
+    def test_failed_first_frame_resets_pipeline_and_releases_capacity(self) -> None:
+        pipelines: list[FakePipeline] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            service, _ = self._build_fake_service(
+                Path(tmp),
+                max_streams=1,
+                fail_stream="bad",
+                pipeline_registry=pipelines,
+            )
+            self.assertIsNotNone(service)
+            if service is None:
+                return
+
+            with self.assertRaisesRegex(RuntimeError, "bad"):
+                service.update("bad", make_frame("bad"))
+            self.assertEqual(pipelines[0].reset_count, 1)
+
+            self.assertEqual(
+                service.update("good", make_frame("good")),
+                ["good_session"],
+            )
+            stats = service.runtime_stats()
+
+        self.assertEqual(stats["stream_ids"], ["good"])
+        self.assertEqual(pipelines[0].reset_count, 1)
+        self.assertEqual(pipelines[1].frames_processed, 1)
+
+    def test_idle_eviction_and_remove_reset_the_pipeline_once(self) -> None:
+        clock_value = [0.0]
+        pipelines: list[FakePipeline] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            service, _ = self._build_fake_service(
+                Path(tmp),
+                idle_timeout_seconds=5.0,
+                clock=lambda: clock_value[0],
+                pipeline_registry=pipelines,
+            )
+            self.assertIsNotNone(service)
+            if service is None:
+                return
+
+            service.update("idle", make_frame("idle"))
+            idle_pipeline = pipelines[0]
+            clock_value[0] = 5.0
+            self.assertEqual(service.evict_idle(), ["idle"])
+            self.assertEqual(idle_pipeline.reset_count, 1)
+            self.assertEqual(service.evict_idle(), [])
+            self.assertEqual(idle_pipeline.reset_count, 1)
+
+            service.update("removed", make_frame("removed"))
+            removed_pipeline = pipelines[1]
+            self.assertTrue(service.remove_stream("removed"))
+            self.assertEqual(removed_pipeline.reset_count, 1)
+            self.assertFalse(service.remove_stream("removed"))
+            self.assertEqual(removed_pipeline.reset_count, 1)
+
+    def test_close_attempts_every_reset_and_finishes_closed_when_one_reset_fails(
+        self,
+    ) -> None:
+        reset_entered = threading.Event()
+        release_reset = threading.Event()
+        reset_attempts: list[str] = []
+
+        class ResetFailingPipeline(FakePipeline):
+            def reset(self) -> None:
+                super().reset()
+                reset_attempts.append(self.stream_id)
+                if self.stream_id == "bad_reset":
+                    reset_entered.set()
+                    if not release_reset.wait(2.0):
+                        raise TimeoutError("reset was not released")
+                    raise ValueError("bad reset")
+
+        pipelines: list[FakePipeline] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            service, _ = self._build_fake_service(
+                Path(tmp),
+                pipeline_registry=pipelines,
+                pipeline_type=ResetFailingPipeline,
+            )
+            self.assertIsNotNone(service)
+            if service is None:
+                return
+            service.update("bad_reset", make_frame("bad_reset"))
+            service.update("good_reset", make_frame("good_reset"))
+
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                first_close = executor.submit(service.close)
+                try:
+                    self.assertTrue(reset_entered.wait(1.0))
+                    second_close = executor.submit(service.close)
+                    self.assertFalse(second_close.done())
+                    release_reset.set()
+
+                    with self.assertRaisesRegex(RuntimeError, "pipeline reset") as caught:
+                        first_close.result(timeout=2.0)
+                    self.assertIsInstance(caught.exception.__cause__, ValueError)
+                    self.assertIsNone(second_close.result(timeout=2.0))
+                finally:
+                    release_reset.set()
+
+            stats = service.runtime_stats()
+
+        self.assertCountEqual(reset_attempts, ["bad_reset", "good_reset"])
+        self.assertEqual([pipeline.reset_count for pipeline in pipelines], [1, 1])
+        self.assertEqual(stats["service_state"], "closed")
+        self.assertTrue(stats["closed"])
+        self.assertEqual(stats["active_streams"], 0)
 
     def test_same_stream_is_serialized_while_different_streams_can_overlap(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -375,12 +695,14 @@ class MultiStreamPredictionServiceTest(unittest.TestCase):
 
     def test_capacity_rejects_new_stream_until_idle_stream_is_evicted(self) -> None:
         clock_value = [0.0]
+        pipelines: list[FakePipeline] = []
         with tempfile.TemporaryDirectory() as tmp:
             service, _ = self._build_fake_service(
                 Path(tmp),
                 max_streams=1,
                 idle_timeout_seconds=5.0,
                 clock=lambda: clock_value[0],
+                pipeline_registry=pipelines,
             )
             self.assertIsNotNone(service)
             if service is None:
@@ -398,6 +720,7 @@ class MultiStreamPredictionServiceTest(unittest.TestCase):
         self.assertEqual(stats["streams_evicted"], 1)
         self.assertEqual(stats["capacity_rejections"], 1)
         self.assertEqual(stats["stream_ids"], ["camera_b"])
+        self.assertEqual(pipelines[0].reset_count, 1)
 
     def test_real_service_reuses_one_model_across_two_streams(self) -> None:
         service_type = getattr(serving_api, "MultiStreamPredictionService", None)

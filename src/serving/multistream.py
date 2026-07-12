@@ -1,0 +1,405 @@
+from __future__ import annotations
+
+import threading
+import time
+from dataclasses import dataclass, field, replace
+from typing import Any, Callable
+
+from src.data.structures import FrameDetections, TrajectoryPrediction
+from src.serving.model_runtime import PredictionModelRuntime
+from src.serving.pipeline import MotionPredictionPipeline, PredictionPipelineConfig
+
+
+class StreamCapacityError(RuntimeError):
+    pass
+
+
+class MultiStreamServiceClosedError(RuntimeError):
+    pass
+
+
+@dataclass(slots=True)
+class MultiStreamServiceConfig:
+    pipeline_config: PredictionPipelineConfig
+    max_streams: int = 8
+    idle_timeout_seconds: float = 0.0
+
+    def __post_init__(self) -> None:
+        self.max_streams = int(self.max_streams)
+        self.idle_timeout_seconds = float(self.idle_timeout_seconds)
+        if self.max_streams <= 0:
+            raise ValueError("max_streams must be > 0")
+        if self.idle_timeout_seconds < 0.0:
+            raise ValueError("idle_timeout_seconds must be >= 0")
+
+
+@dataclass(slots=True)
+class _StreamSlot:
+    pipeline: Any
+    lock: threading.RLock = field(default_factory=threading.RLock)
+    created_at: float = 0.0
+    last_activity: float = 0.0
+    in_flight: int = 0
+    updates_received: int = 0
+    successful_updates: int = 0
+    failed_updates: int = 0
+    predictions_emitted: int = 0
+
+
+class MultiStreamPredictionService:
+    """Route camera streams to isolated trackers backed by one shared model."""
+
+    def __init__(
+        self,
+        config: MultiStreamServiceConfig,
+        *,
+        model_runtime: PredictionModelRuntime | None = None,
+        pipeline_factory: Callable[..., Any] = MotionPredictionPipeline,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.config = config
+        self._clock = clock
+        self._pipeline_factory = pipeline_factory
+        self._lock = threading.RLock()
+        self._condition = threading.Condition(self._lock)
+        self._slots: dict[str, _StreamSlot] = {}
+        self._state = "open"
+        self._active_operations = 0
+        self._close_wait_count = 0
+        self._quiescing = False
+        self._updates_received = 0
+        self._successful_updates = 0
+        self._failed_updates = 0
+        self._predictions_emitted = 0
+        self._streams_created = 0
+        self._streams_evicted = 0
+        self._streams_removed = 0
+        self._failed_stream_initializations = 0
+        self._capacity_rejections = 0
+        self._max_active_streams = 0
+        self.model_runtime = model_runtime or PredictionModelRuntime(
+            checkpoint_path=config.pipeline_config.checkpoint_path,
+            device=config.pipeline_config.device,
+        )
+        runtime_checkpoint = self.model_runtime.checkpoint_path.resolve()
+        configured_checkpoint = config.pipeline_config.checkpoint_path.resolve()
+        if runtime_checkpoint != configured_checkpoint:
+            raise ValueError(
+                f"model runtime checkpoint {runtime_checkpoint} does not match "
+                f"service checkpoint {configured_checkpoint}"
+            )
+
+    def update(
+        self,
+        stream_id: str,
+        frame: FrameDetections,
+    ) -> list[TrajectoryPrediction]:
+        normalized = self._normalize_stream_id(stream_id)
+        now = float(self._clock())
+        retired_slots: list[tuple[str, _StreamSlot]] = []
+        operation_started = False
+        slot: _StreamSlot | None = None
+        try:
+            with self._condition:
+                self._begin_operation_locked()
+                operation_started = True
+                self._updates_received += 1
+                slot = self._slots.get(normalized)
+                if slot is None:
+                    retired_slots = self._evict_idle_locked(now)
+                    if len(self._slots) >= self.config.max_streams:
+                        self._capacity_rejections += 1
+                        raise StreamCapacityError(
+                            "active stream limit reached: "
+                            f"{len(self._slots)}/{self.config.max_streams}"
+                        )
+                    pipeline_config = replace(
+                        self.config.pipeline_config,
+                        metadata={
+                            **dict(self.config.pipeline_config.metadata),
+                            "stream_id": normalized,
+                        },
+                    )
+                    pipeline = self._pipeline_factory(
+                        pipeline_config,
+                        model_runtime=self.model_runtime,
+                    )
+                    slot = _StreamSlot(
+                        pipeline=pipeline,
+                        created_at=now,
+                        last_activity=now,
+                    )
+                    self._slots[normalized] = slot
+                    self._streams_created += 1
+                    self._max_active_streams = max(
+                        self._max_active_streams,
+                        len(self._slots),
+                    )
+                slot.in_flight += 1
+                slot.updates_received += 1
+                slot.last_activity = now
+        except Exception:
+            for _, retired_slot in retired_slots:
+                try:
+                    self._reset_slot(retired_slot)
+                except Exception:
+                    pass
+            if operation_started:
+                with self._condition:
+                    self._finish_operation_locked()
+            raise
+
+        try:
+            reset_errors: list[Exception] = []
+            for _, retired_slot in retired_slots:
+                try:
+                    self._reset_slot(retired_slot)
+                except Exception as exc:
+                    reset_errors.append(exc)
+            if reset_errors:
+                raise RuntimeError(
+                    f"{len(reset_errors)} pipeline reset(s) failed during idle eviction"
+                ) from reset_errors[0]
+
+            if slot is None:
+                raise RuntimeError("stream slot was not initialized")
+            with slot.lock:
+                predictions = slot.pipeline.update(frame)
+            for prediction in predictions:
+                if isinstance(prediction, TrajectoryPrediction):
+                    prediction.metadata = {
+                        **dict(prediction.metadata),
+                        "stream_id": normalized,
+                    }
+            completed_at = float(self._clock())
+        except Exception:
+            try:
+                failed_at = float(self._clock())
+            except Exception:
+                failed_at = slot.last_activity if slot is not None else now
+            failed_slot: _StreamSlot | None = None
+            with self._condition:
+                if slot is None:
+                    self._finish_operation_locked()
+                    raise
+                slot.in_flight -= 1
+                slot.failed_updates += 1
+                slot.last_activity = failed_at
+                self._failed_updates += 1
+                if (
+                    slot.successful_updates == 0
+                    and slot.in_flight == 0
+                    and self._slots.get(normalized) is slot
+                ):
+                    self._slots.pop(normalized)
+                    self._failed_stream_initializations += 1
+                    failed_slot = slot
+            try:
+                if failed_slot is not None:
+                    try:
+                        self._reset_slot(failed_slot)
+                    except Exception:
+                        pass
+            finally:
+                with self._condition:
+                    self._finish_operation_locked()
+            raise
+        with self._condition:
+            slot.in_flight -= 1
+            slot.successful_updates += 1
+            slot.predictions_emitted += len(predictions)
+            slot.last_activity = completed_at
+            self._successful_updates += 1
+            self._predictions_emitted += len(predictions)
+            self._finish_operation_locked()
+        return predictions
+
+    def reset_stream(self, stream_id: str) -> bool:
+        normalized = self._normalize_stream_id(stream_id)
+        operation_started = False
+        slot: _StreamSlot | None = None
+        try:
+            with self._condition:
+                self._begin_operation_locked()
+                operation_started = True
+                slot = self._slots.get(normalized)
+                if slot is None:
+                    return False
+                slot.in_flight += 1
+            with slot.lock:
+                slot.pipeline.reset()
+            return True
+        finally:
+            if operation_started:
+                if slot is not None:
+                    try:
+                        finished_at = float(self._clock())
+                    except Exception:
+                        finished_at = slot.last_activity
+                with self._condition:
+                    if slot is not None:
+                        slot.in_flight -= 1
+                        slot.last_activity = finished_at
+                    self._finish_operation_locked()
+
+    def remove_stream(self, stream_id: str) -> bool:
+        normalized = self._normalize_stream_id(stream_id)
+        operation_started = False
+        retired_slot: _StreamSlot | None = None
+        try:
+            with self._condition:
+                self._begin_operation_locked()
+                operation_started = True
+                slot = self._slots.get(normalized)
+                if slot is None or slot.in_flight > 0:
+                    return False
+                retired_slot = self._slots.pop(normalized)
+                self._streams_removed += 1
+            self._reset_slot(retired_slot)
+            return True
+        finally:
+            if operation_started:
+                with self._condition:
+                    self._finish_operation_locked()
+
+    def evict_idle(self) -> list[str]:
+        operation_started = False
+        retired_slots: list[tuple[str, _StreamSlot]] = []
+        try:
+            with self._condition:
+                self._begin_operation_locked()
+                operation_started = True
+                retired_slots = self._evict_idle_locked(float(self._clock()))
+            reset_errors: list[Exception] = []
+            for _, slot in retired_slots:
+                try:
+                    self._reset_slot(slot)
+                except Exception as exc:
+                    reset_errors.append(exc)
+            if reset_errors:
+                raise RuntimeError(
+                    f"{len(reset_errors)} pipeline reset(s) failed during idle eviction"
+                ) from reset_errors[0]
+            return [stream_id for stream_id, _ in retired_slots]
+        finally:
+            if operation_started:
+                with self._condition:
+                    self._finish_operation_locked()
+
+    def close(self) -> None:
+        with self._condition:
+            if self._state == "closed":
+                return
+            if self._state == "closing":
+                self._close_wait_count += 1
+                self._condition.wait_for(lambda: self._state == "closed")
+                return
+            self._state = "closing"
+            self._condition.wait_for(lambda: not self._quiescing)
+            if self._active_operations > 0:
+                self._close_wait_count += 1
+            self._condition.wait_for(lambda: self._active_operations == 0)
+            slots = list(self._slots.values())
+
+        reset_errors: list[Exception] = []
+        try:
+            for slot in slots:
+                try:
+                    self._reset_slot(slot)
+                except Exception as exc:
+                    reset_errors.append(exc)
+        finally:
+            with self._condition:
+                self._streams_removed += len(self._slots)
+                self._slots.clear()
+                self._state = "closed"
+                self._condition.notify_all()
+        if reset_errors:
+            raise RuntimeError(
+                f"{len(reset_errors)} pipeline reset(s) failed during close"
+            ) from reset_errors[0]
+
+    def runtime_stats(self) -> dict[str, Any]:
+        with self._lock:
+            slots = list(self._slots.items())
+            snapshot = {
+                "closed": self._state == "closed",
+                "service_state": self._state,
+                "active_operations": self._active_operations,
+                "close_wait_count": self._close_wait_count,
+                "active_streams": len(slots),
+                "stream_ids": sorted(self._slots),
+                "max_streams": self.config.max_streams,
+                "idle_timeout_seconds": self.config.idle_timeout_seconds,
+                "updates_received": self._updates_received,
+                "successful_updates": self._successful_updates,
+                "failed_updates": self._failed_updates,
+                "predictions_emitted": self._predictions_emitted,
+                "streams_created": self._streams_created,
+                "streams_evicted": self._streams_evicted,
+                "streams_removed": self._streams_removed,
+                "failed_stream_initializations": self._failed_stream_initializations,
+                "capacity_rejections": self._capacity_rejections,
+                "max_active_streams": self._max_active_streams,
+            }
+        per_stream: dict[str, Any] = {}
+        for stream_id, slot in slots:
+            with slot.lock:
+                pipeline_stats = dict(slot.pipeline.runtime_stats())
+            per_stream[stream_id] = {
+                **pipeline_stats,
+                "created_at": slot.created_at,
+                "last_activity": slot.last_activity,
+                "in_flight": slot.in_flight,
+                "service_updates_received": slot.updates_received,
+                "service_successful_updates": slot.successful_updates,
+                "service_failed_updates": slot.failed_updates,
+                "service_predictions_emitted": slot.predictions_emitted,
+            }
+        return {
+            **snapshot,
+            "model_runtime": self.model_runtime.snapshot(),
+            "per_stream": per_stream,
+        }
+
+    def _evict_idle_locked(self, now: float) -> list[tuple[str, _StreamSlot]]:
+        timeout = self.config.idle_timeout_seconds
+        if timeout <= 0.0:
+            return []
+        evicted = sorted(
+            (
+                (stream_id, slot)
+                for stream_id, slot in self._slots.items()
+                if slot.in_flight == 0 and now - slot.last_activity >= timeout
+            ),
+            key=lambda item: item[0],
+        )
+        for stream_id, _ in evicted:
+            self._slots.pop(stream_id)
+        self._streams_evicted += len(evicted)
+        return evicted
+
+    def _begin_operation_locked(self) -> None:
+        if self._state != "open":
+            raise MultiStreamServiceClosedError(
+                f"multi-stream service is {self._state}"
+            )
+        self._active_operations += 1
+
+    def _finish_operation_locked(self) -> None:
+        self._active_operations -= 1
+        if self._active_operations < 0:
+            raise RuntimeError("active operation count became negative")
+        self._condition.notify_all()
+
+    @staticmethod
+    def _reset_slot(slot: _StreamSlot) -> None:
+        with slot.lock:
+            slot.pipeline.reset()
+
+    @staticmethod
+    def _normalize_stream_id(stream_id: str) -> str:
+        normalized = str(stream_id).strip()
+        if not normalized:
+            raise ValueError("stream_id must be non-empty")
+        return normalized
