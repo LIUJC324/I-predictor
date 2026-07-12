@@ -227,6 +227,7 @@ class BlockingRuntimeStatsPipeline(FakePipeline):
         self.mutation_during_collection = mutation_during_collection
         self.block_runtime_stats = False
         self.stats_calls = 0
+        self.runtime_stats_error: RuntimeError | None = None
 
     def update(self, frame: FrameDetections) -> list[str]:
         self._record_mutation_during_collection()
@@ -242,6 +243,8 @@ class BlockingRuntimeStatsPipeline(FakePipeline):
             self.stats_started.set()
             if not self.release_stats.wait(2.0):
                 raise TimeoutError("runtime stats collection was not released")
+            if self.runtime_stats_error is not None:
+                raise self.runtime_stats_error
             self.stats_returned.set()
         return super().runtime_stats()
 
@@ -600,6 +603,68 @@ class MultiStreamPredictionServiceTest(unittest.TestCase):
                     update_future.result(timeout=2.0),
                     ["camera_a_session"],
                 )
+
+    def test_quiescent_snapshot_releases_barrier_when_collection_raises(
+        self,
+    ) -> None:
+        stats_started = threading.Event()
+        release_stats = threading.Event()
+        stats_returned = threading.Event()
+        pipelines: list[FakePipeline] = []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service, _ = self._build_fake_service(
+                Path(tmp),
+                pipeline_registry=pipelines,
+                pipeline_type=BlockingRuntimeStatsPipeline,
+                pipeline_kwargs={
+                    "stats_started": stats_started,
+                    "release_stats": release_stats,
+                    "stats_returned": stats_returned,
+                },
+            )
+            self.assertIsNotNone(service)
+            if service is None:
+                return
+            service.update("camera_a", make_frame("camera_a", 0))
+            pipeline = pipelines[0]
+            self.assertIsInstance(pipeline, BlockingRuntimeStatsPipeline)
+            pipeline.block_runtime_stats = True
+            pipeline.runtime_stats_error = RuntimeError(
+                "injected snapshot collection failure"
+            )
+
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                snapshot_future = executor.submit(service.snapshot_quiescent)
+                try:
+                    self.assertTrue(stats_started.wait(1.0))
+                    with service._condition:
+                        self.assertTrue(service._quiescing)
+                        self.assertEqual(service._active_operations, 0)
+
+                    release_stats.set()
+                    with self.assertRaisesRegex(
+                        RuntimeError,
+                        "injected snapshot collection failure",
+                    ):
+                        snapshot_future.result(timeout=2.0)
+                finally:
+                    release_stats.set()
+
+            with service._condition:
+                self.assertFalse(service._quiescing)
+                self.assertEqual(service._active_operations, 0)
+
+            pipeline.runtime_stats_error = None
+            pipeline.block_runtime_stats = False
+            self.assertEqual(
+                service.update("camera_a", make_frame("camera_a", 1)),
+                ["camera_a_session"],
+            )
+            self.assertTrue(service.reset_stream("camera_a"))
+            with service._condition:
+                self.assertFalse(service._quiescing)
+                self.assertEqual(service._active_operations, 0)
 
     def test_quiescent_snapshot_blocks_new_admission_until_collection_finishes(
         self,
