@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -58,14 +59,45 @@ def summarize_health_check(root: Path) -> Dict[str, Any]:
     if payload is None:
         return {"status": "missing", "source": _source(path, root), "summary": "未找到 health_check.json"}
     checks = list(payload.get("checks") or [])
-    failed = [str(item.get("name", "unknown")) for item in checks if item.get("status") == "failed"]
+    required = {
+        "py_compile",
+        "unit_tests",
+        "smoke_test_pipeline",
+        "checkpoint_registry",
+        "artifact_audit",
+        "baseline_comparison",
+        "serving_regression",
+        "stream_stability",
+        "multistream_stability",
+    }
+    by_name = {
+        str(item.get("name", "unknown")): str(item.get("status", "unknown"))
+        for item in checks
+    }
+    missing = sorted(required - set(by_name))
+    failed = sorted(
+        name
+        for name, status in by_name.items()
+        if status == "failed" or (name in required and status != "ok")
+    )
+    profile = str(payload.get("profile", "unknown"))
+    passed = (
+        profile == "full"
+        and payload.get("status") == "ok"
+        and not failed
+        and not missing
+    )
     return {
-        "status": "pass" if payload.get("status") == "ok" and not failed else "fail",
+        "status": "pass" if passed else "fail",
         "source": _source(path, root),
-        "profile": payload.get("profile", "unknown"),
+        "profile": profile,
         "num_checks": len(checks),
         "failed_checks": failed,
-        "summary": f"{payload.get('status', 'unknown')} / {len(checks)} checks",
+        "missing_checks": missing,
+        "summary": (
+            f"{payload.get('status', 'unknown')} / profile={profile} / "
+            f"{len(checks)} checks / missing={missing}"
+        ),
     }
 
 
@@ -407,6 +439,403 @@ def summarize_checkpoint_registry(root: Path) -> Dict[str, Any]:
     }
 
 
+def summarize_multistream_stability(root: Path) -> Dict[str, Any]:
+    path = (
+        root
+        / "outputs"
+        / "diagnostics"
+        / "multistream_stability_public_v2_bytetrack"
+        / "multistream_stability_report.json"
+    )
+    payload = _load_json(path)
+    if payload is None:
+        return {
+            "status": "missing",
+            "source": _source(path, root),
+            "summary": "缺少 multi-stream stability report",
+        }
+    if not isinstance(payload, dict):
+        return {
+            "status": "fail",
+            "source": _source(path, root),
+            "summary": "multi-stream stability report 根节点不是对象",
+        }
+
+    def strict_int(value: Any, default: int = -1) -> int:
+        if isinstance(value, bool) or not isinstance(value, int):
+            return default
+        return value
+
+    def strict_float(value: Any, default: float = float("nan")) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return default
+        number = float(value)
+        return number if math.isfinite(number) else default
+
+    metrics_raw = payload.get("metrics")
+    gates_raw = payload.get("gates")
+    resolution_raw = payload.get("checkpoint_resolution")
+    metrics = metrics_raw if isinstance(metrics_raw, dict) else {}
+    gates = gates_raw if isinstance(gates_raw, dict) else {}
+    resolution = resolution_raw if isinstance(resolution_raw, dict) else {}
+    schema_objects_ok = all(
+        isinstance(item, dict)
+        for item in (metrics_raw, gates_raw, resolution_raw)
+    )
+
+    expected_frames = strict_int(metrics.get("expected_frames"), 0)
+    frames_processed = strict_int(metrics.get("frames_processed"))
+    failed_updates = strict_int(metrics.get("failed_updates"))
+    capacity_rejections = strict_int(metrics.get("capacity_rejections"))
+    active_streams = strict_int(metrics.get("active_streams"))
+    max_active_streams = strict_int(metrics.get("max_active_streams"))
+    max_active_tracks_total = strict_int(metrics.get("max_active_tracks_total"))
+    worker_threads = strict_int(metrics.get("worker_threads"))
+    expected_streams = strict_int(gates.get("expected_streams"), 0)
+    model_load_count = strict_int(metrics.get("model_load_count"))
+    inference_failures = strict_int(metrics.get("inference_failures"))
+    missing_stream_ids = strict_int(
+        metrics.get("missing_stream_id_predictions")
+    )
+    elapsed_seconds = strict_float(metrics.get("elapsed_seconds"))
+    processing_fps = strict_float(metrics.get("processing_fps"))
+    rss_growth = strict_float(metrics.get("rss_peak_growth_mb"))
+    gpu_growth_raw = metrics.get("gpu_peak_growth_mb")
+    gpu_growth = (
+        None if gpu_growth_raw is None else strict_float(gpu_growth_raw)
+    )
+    min_processing_fps = strict_float(gates.get("min_processing_fps"))
+    max_rss_growth = strict_float(gates.get("max_rss_growth_mb"))
+    max_gpu_growth = strict_float(gates.get("max_gpu_growth_mb"))
+    max_active_tracks_limit = strict_int(gates.get("max_active_tracks_total"))
+    max_model_load_count = strict_int(gates.get("max_model_load_count"))
+
+    expected_by_stream_raw = metrics.get("per_stream_expected_frames")
+    processed_by_stream_raw = metrics.get("per_stream_processed_frames")
+    expected_map_ok = (
+        isinstance(expected_by_stream_raw, dict)
+        and bool(expected_by_stream_raw)
+        and all(
+            isinstance(stream_id, str)
+            and bool(stream_id.strip())
+            and strict_int(count) >= 0
+            for stream_id, count in expected_by_stream_raw.items()
+        )
+    )
+    processed_map_ok = (
+        isinstance(processed_by_stream_raw, dict)
+        and bool(processed_by_stream_raw)
+        and all(
+            isinstance(stream_id, str)
+            and bool(stream_id.strip())
+            and strict_int(count) >= 0
+            for stream_id, count in processed_by_stream_raw.items()
+        )
+    )
+    expected_by_stream = (
+        dict(expected_by_stream_raw) if expected_map_ok else {}
+    )
+    processed_by_stream = (
+        dict(processed_by_stream_raw) if processed_map_ok else {}
+    )
+    expected_stream_ids = sorted(expected_by_stream)
+
+    cycles = strict_int(metrics.get("cycles"))
+    cycle_signatures = metrics.get("cycle_signatures")
+    aggregate_cycle_ok = (
+        gates.get("require_cycle_reproducibility") is True
+        and cycles >= 2
+        and isinstance(cycle_signatures, list)
+        and len(cycle_signatures) == cycles
+        and all(isinstance(signature, dict) and signature for signature in cycle_signatures)
+        and all(
+            signature == cycle_signatures[0]
+            for signature in cycle_signatures[1:]
+        )
+    )
+    signature_cycles_raw = metrics.get("per_stream_cycle_signatures")
+    signature_coverage_ok = (
+        cycles >= 2
+        and isinstance(signature_cycles_raw, list)
+        and len(signature_cycles_raw) == cycles
+        and bool(expected_stream_ids)
+    )
+    signature_hashes = {stream_id: [] for stream_id in expected_stream_ids}
+    signature_cycle_ids = []
+    if signature_coverage_ok:
+        for cycle in signature_cycles_raw:
+            if not isinstance(cycle, dict):
+                signature_coverage_ok = False
+                break
+            cycle_id = strict_int(cycle.get("cycle"))
+            streams = cycle.get("streams")
+            if (
+                cycle_id < 0
+                or not isinstance(streams, dict)
+                or not all(isinstance(stream_id, str) for stream_id in streams)
+                or sorted(streams) != expected_stream_ids
+            ):
+                signature_coverage_ok = False
+                break
+            signature_cycle_ids.append(cycle_id)
+            for stream_id in expected_stream_ids:
+                signature = streams.get(stream_id)
+                if not isinstance(signature, dict):
+                    signature_coverage_ok = False
+                    break
+                sha256 = signature.get("sha256")
+                summary = signature.get("summary")
+                if (
+                    not isinstance(sha256, str)
+                    or len(sha256.strip()) != 64
+                    or any(
+                        character not in "0123456789abcdefABCDEF"
+                        for character in sha256.strip()
+                    )
+                    or not isinstance(summary, dict)
+                    or not summary
+                ):
+                    signature_coverage_ok = False
+                    break
+                signature_hashes[stream_id].append(sha256.strip())
+            if not signature_coverage_ok:
+                break
+    signature_coverage_ok = (
+        signature_coverage_ok
+        and sorted(signature_cycle_ids) == list(range(cycles))
+    )
+    signature_reproducible = signature_coverage_ok and all(
+        len(hashes) == cycles and len(set(hashes)) == 1
+        for hashes in signature_hashes.values()
+    )
+
+    fault_injections = strict_int(metrics.get("fault_injections"))
+    isolated_faults = strict_int(metrics.get("isolated_faults"))
+    fault_recoveries = strict_int(metrics.get("fault_recoveries"))
+    unexpected_errors = strict_int(metrics.get("unexpected_errors"))
+    min_isolated_faults = strict_int(gates.get("min_isolated_faults"))
+    fault_events = metrics.get("fault_events")
+    fault_events_ok = (
+        isinstance(fault_events, list)
+        and len(fault_events) == fault_injections
+    )
+    if fault_events_ok:
+        for event in fault_events:
+            if not isinstance(event, dict):
+                fault_events_ok = False
+                break
+            event_cycle = strict_int(event.get("cycle"))
+            event_frame = strict_int(event.get("frame_number"))
+            if not all(
+                (
+                    0 <= event_cycle < cycles,
+                    event_frame > 0,
+                    event.get("stream_id") in expected_stream_ids,
+                    event.get("mode") == "frame_order",
+                    event.get("expected_exception") == "FrameOrderError",
+                    event.get("observed_exception") == "FrameOrderError",
+                    event.get("error_code") == "frame_order",
+                    event.get("history_established") is True,
+                    event.get("target_retry_succeeded") is True,
+                    event.get("peer_streams_succeeded") is True,
+                    event.get("peer_reset_counts_unchanged") is True,
+                    event.get("isolated") is True,
+                )
+            ):
+                fault_events_ok = False
+                break
+    service_runtime_raw = metrics.get("service_runtime")
+    service_runtime = (
+        service_runtime_raw if isinstance(service_runtime_raw, dict) else {}
+    )
+    service_failed_updates = strict_int(service_runtime.get("failed_updates"))
+    report_errors = metrics.get("errors")
+    fault_evidence_ok = (
+        gates.get("require_fault_isolation") is True
+        and failed_updates
+        == fault_injections
+        == isolated_faults
+        == fault_recoveries
+        == service_failed_updates
+        == 1
+        and min_isolated_faults == 1
+        and unexpected_errors == 0
+        and isinstance(report_errors, list)
+        and report_errors == []
+        and fault_events_ok
+    )
+
+    runtime_ids = metrics.get("runtime_instance_ids")
+    service_runtime_id = metrics.get("service_runtime_instance_id")
+    per_stream_runtime_ids = metrics.get("per_stream_runtime_instance_ids")
+    missing_runtime_ids = metrics.get("missing_runtime_instance_id_streams")
+    mismatched_runtime_ids = metrics.get("mismatched_runtime_instance_id_streams")
+    snapshot_runtime_ids = service_runtime.get("runtime_instance_ids")
+    snapshot_service_runtime_id = service_runtime.get(
+        "service_runtime_instance_id"
+    )
+    snapshot_per_stream_runtime_ids = service_runtime.get(
+        "per_stream_runtime_instance_ids"
+    )
+    snapshot_missing_runtime_ids = service_runtime.get(
+        "missing_runtime_instance_id_streams"
+    )
+    snapshot_mismatched_runtime_ids = service_runtime.get(
+        "mismatched_runtime_instance_id_streams"
+    )
+    shared_runtime_ok = (
+        gates.get("require_shared_runtime_identity") is True
+        and metrics.get("runtime_identity_consistent") is True
+        and isinstance(runtime_ids, list)
+        and len(runtime_ids) == 1
+        and isinstance(runtime_ids[0], str)
+        and bool(runtime_ids[0].strip())
+        and isinstance(service_runtime_id, str)
+        and service_runtime_id.strip() == runtime_ids[0].strip()
+        and isinstance(per_stream_runtime_ids, dict)
+        and all(isinstance(stream_id, str) for stream_id in per_stream_runtime_ids)
+        and sorted(per_stream_runtime_ids) == expected_stream_ids
+        and all(
+            isinstance(runtime_id, str)
+            and runtime_id.strip() == service_runtime_id.strip()
+            for runtime_id in per_stream_runtime_ids.values()
+        )
+        and isinstance(missing_runtime_ids, list)
+        and missing_runtime_ids == []
+        and isinstance(mismatched_runtime_ids, list)
+        and mismatched_runtime_ids == []
+        and service_runtime.get("runtime_identity_consistent") is True
+        and isinstance(snapshot_runtime_ids, list)
+        and snapshot_runtime_ids == runtime_ids
+        and isinstance(snapshot_service_runtime_id, str)
+        and snapshot_service_runtime_id == service_runtime_id
+        and isinstance(snapshot_per_stream_runtime_ids, dict)
+        and snapshot_per_stream_runtime_ids == per_stream_runtime_ids
+        and isinstance(snapshot_missing_runtime_ids, list)
+        and snapshot_missing_runtime_ids == missing_runtime_ids
+        and isinstance(snapshot_mismatched_runtime_ids, list)
+        and snapshot_mismatched_runtime_ids == mismatched_runtime_ids
+    )
+
+    snapshot_started_at = strict_float(metrics.get("snapshot_started_at"))
+    snapshot_finished_at = strict_float(metrics.get("snapshot_finished_at"))
+    service_snapshot_started_at = strict_float(
+        service_runtime.get("snapshot_started_at")
+    )
+    service_snapshot_finished_at = strict_float(
+        service_runtime.get("snapshot_finished_at")
+    )
+    active_operations = strict_int(service_runtime.get("active_operations"))
+    quiescent_ok = (
+        gates.get("require_quiescent_snapshot") is True
+        and metrics.get("snapshot_mode") == "quiescent"
+        and service_runtime.get("snapshot_mode") == "quiescent"
+        and active_operations == 0
+        and snapshot_started_at >= 0.0
+        and snapshot_finished_at >= snapshot_started_at
+        and service_snapshot_started_at >= 0.0
+        and service_snapshot_finished_at >= service_snapshot_started_at
+        and service_snapshot_started_at == snapshot_started_at
+        and service_snapshot_finished_at == snapshot_finished_at
+    )
+
+    evidence_gates_ok = (
+        gates.get("require_cycle_reproducibility") is True
+        and gates.get("require_per_stream_reproducibility") is True
+        and gates.get("require_fault_isolation") is True
+        and gates.get("require_shared_runtime_identity") is True
+        and gates.get("require_quiescent_snapshot") is True
+    )
+    resource_gates_ok = (
+        math.isfinite(min_processing_fps)
+        and min_processing_fps >= 0.0
+        and math.isfinite(max_rss_growth)
+        and max_rss_growth >= 0.0
+        and math.isfinite(max_gpu_growth)
+        and max_gpu_growth >= 0.0
+        and max_active_tracks_limit > 0
+        and max_model_load_count >= 1
+    )
+    passed = (
+        schema_objects_ok
+        and str(payload.get("status")) == "pass"
+        and expected_frames > 0
+        and frames_processed == expected_frames
+        and capacity_rejections == 0
+        and expected_map_ok
+        and processed_map_ok
+        and expected_by_stream == processed_by_stream
+        and sum(expected_by_stream.values()) == expected_frames
+        and sum(processed_by_stream.values()) == frames_processed
+        and active_streams == expected_streams == len(expected_stream_ids)
+        and max_active_streams == expected_streams
+        and 0 <= max_active_tracks_total <= max_active_tracks_limit
+        and worker_threads >= expected_streams
+        and model_load_count == 1
+        and model_load_count <= max_model_load_count
+        and inference_failures == 0
+        and missing_stream_ids == 0
+        and elapsed_seconds > 0.0
+        and processing_fps >= min_processing_fps
+        and rss_growth <= max_rss_growth
+        and (gpu_growth is None or gpu_growth <= max_gpu_growth)
+        and str(resolution.get("checkpoint_id"))
+        == "public_v2_bytetrack_20260710"
+        and resolution.get("fallback_used") is False
+        and evidence_gates_ok
+        and resource_gates_ok
+        and aggregate_cycle_ok
+        and signature_coverage_ok
+        and signature_reproducible
+        and fault_evidence_ok
+        and shared_runtime_ok
+        and quiescent_ok
+    )
+    return {
+        "status": "pass" if passed else "fail",
+        "source": _source(path, root),
+        "frames_processed": frames_processed,
+        "expected_frames": expected_frames,
+        "active_streams": active_streams,
+        "max_active_streams": max_active_streams,
+        "max_active_tracks_total": max_active_tracks_total,
+        "worker_threads": worker_threads,
+        "model_load_count": model_load_count,
+        "failed_updates": failed_updates,
+        "fault_injections": fault_injections,
+        "isolated_faults": isolated_faults,
+        "fault_recoveries": fault_recoveries,
+        "unexpected_errors": unexpected_errors,
+        "fault_evidence_ok": fault_evidence_ok,
+        "signature_streams": expected_stream_ids,
+        "signature_cycle_count": (
+            len(signature_cycles_raw)
+            if isinstance(signature_cycles_raw, list)
+            else 0
+        ),
+        "aggregate_cycle_reproducible": aggregate_cycle_ok,
+        "signature_coverage_ok": signature_coverage_ok,
+        "signature_reproducible": signature_reproducible,
+        "runtime_instance_count": (
+            len(runtime_ids) if isinstance(runtime_ids, list) else 0
+        ),
+        "runtime_identity_consistent": shared_runtime_ok,
+        "snapshot_mode": metrics.get("snapshot_mode"),
+        "active_operations": active_operations,
+        "elapsed_seconds": elapsed_seconds,
+        "processing_fps": processing_fps,
+        "rss_peak_growth_mb": rss_growth,
+        "gpu_peak_growth_mb": gpu_growth,
+        "fallback_used": bool(resolution.get("fallback_used", True)),
+        "summary": (
+            f"{active_streams} streams, {frames_processed}/{expected_frames} frames, "
+            f"{processing_fps:.2f} FPS, model_loads={model_load_count}, "
+            f"faults={isolated_faults}/{fault_injections}, "
+            f"snapshot={metrics.get('snapshot_mode')}"
+        ),
+    }
+
+
 def summarize_tracker_tuning(root: Path) -> Dict[str, Any]:
     path = root / "outputs" / "diagnostics" / "tracker_lifecycle_tuning" / "tracker_lifecycle_tuning.json"
     payload = _load_json(path)
@@ -523,6 +952,7 @@ def build_acceptance_report(root: Path = PROJECT_ROOT) -> Dict[str, Any]:
         "bytetrack_checkpoint": summarize_bytetrack_checkpoint(root),
         "serving_regression": summarize_serving_regression(root),
         "stream_stability": summarize_stream_stability(root),
+        "multistream_stability": summarize_multistream_stability(root),
         "checkpoint_registry": summarize_checkpoint_registry(root),
         "manual_review_packet": summarize_manual_review_packet(root),
         "manual_review_results": summarize_manual_review_results(root),
@@ -536,12 +966,13 @@ def build_acceptance_report(root: Path = PROJECT_ROOT) -> Dict[str, Any]:
         "公开视频伪标签不是人工真值，不能作为安全认证指标。",
         "像素平面轨迹未标定时不能解释为米制驾驶轨迹。",
         "ByteTrack 已通过 proxy 门禁，但局部场景的 ID switch 和速度跳变仍需人工核验。",
+        "三流服务已共享单模型并通过资源门禁，但当前 forward 串行保护，尚未验证跨流 batch inference。",
     ]
     next_actions = [
         "打开 manual_review_sheet.html 辅助核验，回填 manual_review_cases.csv 后运行 summarize_manual_review_results.py。",
         "复核夜间 val 小幅退化和白天混行中的 ID switch，决定 checkpoint 场景回退规则。",
         "持续审计 checkpoint 哈希与配置契约，正式门禁禁止候选模型静默回退。",
-        "补多摄像头并发资源预算，再推进邻居交互、多假设输出和地面坐标评估。",
+        "扩展三流门禁到更长持续运行并评估跨流 batching，再推进邻居交互、多假设输出和地面坐标评估。",
     ]
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),

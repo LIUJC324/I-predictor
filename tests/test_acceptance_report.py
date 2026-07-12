@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import tempfile
+from typing import Any
 import unittest
 
 
@@ -18,7 +19,406 @@ def load_acceptance_module():
     return module
 
 
+def complete_multistream_payload() -> dict[str, Any]:
+    stream_ids = ("a", "b", "c")
+    runtime_id = "runtime-1"
+    signatures = [
+        {
+            "cycle": cycle,
+            "streams": {
+                stream_id: {
+                    "sha256": hashlib.sha256(stream_id.encode("utf-8")).hexdigest(),
+                    "summary": {
+                        "track_ids": [1],
+                        "prediction_rows": 10,
+                    },
+                }
+                for stream_id in stream_ids
+            },
+        }
+        for cycle in range(2)
+    ]
+    return {
+        "status": "pass",
+        "checkpoint_resolution": {
+            "checkpoint_id": "public_v2_bytetrack_20260710",
+            "fallback_used": False,
+        },
+        "metrics": {
+            "cycles": 2,
+            "expected_frames": 300,
+            "frames_processed": 300,
+            "failed_updates": 1,
+            "capacity_rejections": 0,
+            "active_streams": 3,
+            "max_active_streams": 3,
+            "max_active_tracks_total": 12,
+            "worker_threads": 3,
+            "model_load_count": 1,
+            "inference_failures": 0,
+            "missing_stream_id_predictions": 0,
+            "elapsed_seconds": 12.0,
+            "processing_fps": 25.0,
+            "rss_peak_growth_mb": 2.0,
+            "gpu_peak_growth_mb": 1.0,
+            "per_stream_expected_frames": {
+                stream_id: 100 for stream_id in stream_ids
+            },
+            "per_stream_processed_frames": {
+                stream_id: 100 for stream_id in stream_ids
+            },
+            "fault_injections": 1,
+            "isolated_faults": 1,
+            "fault_recoveries": 1,
+            "unexpected_errors": 0,
+            "fault_events": [
+                {
+                    "cycle": 0,
+                    "frame_number": 15,
+                    "stream_id": "b",
+                    "mode": "frame_order",
+                    "expected_exception": "FrameOrderError",
+                    "observed_exception": "FrameOrderError",
+                    "error_code": "frame_order",
+                    "history_established": True,
+                    "target_retry_succeeded": True,
+                    "peer_streams_succeeded": True,
+                    "peer_reset_counts_unchanged": True,
+                    "isolated": True,
+                }
+            ],
+            "cycle_signatures": [
+                {
+                    "inference_calls": 20,
+                    "prediction_status_counts": {"ok": 10},
+                }
+                for _ in range(2)
+            ],
+            "per_stream_cycle_signatures": signatures,
+            "runtime_instance_ids": [runtime_id],
+            "service_runtime_instance_id": runtime_id,
+            "per_stream_runtime_instance_ids": {
+                stream_id: runtime_id for stream_id in stream_ids
+            },
+            "runtime_identity_consistent": True,
+            "missing_runtime_instance_id_streams": [],
+            "mismatched_runtime_instance_id_streams": [],
+            "snapshot_mode": "quiescent",
+            "snapshot_started_at": 10.0,
+            "snapshot_finished_at": 11.0,
+            "service_runtime": {
+                "active_operations": 0,
+                "failed_updates": 1,
+                "snapshot_mode": "quiescent",
+                "snapshot_started_at": 10.0,
+                "snapshot_finished_at": 11.0,
+                "runtime_instance_ids": [runtime_id],
+                "service_runtime_instance_id": runtime_id,
+                "per_stream_runtime_instance_ids": {
+                    stream_id: runtime_id for stream_id in stream_ids
+                },
+                "runtime_identity_consistent": True,
+                "missing_runtime_instance_id_streams": [],
+                "mismatched_runtime_instance_id_streams": [],
+            },
+            "errors": [],
+        },
+        "gates": {
+            "expected_streams": 3,
+            "min_processing_fps": 10.0,
+            "max_rss_growth_mb": 64.0,
+            "max_gpu_growth_mb": 64.0,
+            "max_active_tracks_total": 300,
+            "max_model_load_count": 1,
+            "require_cycle_reproducibility": True,
+            "require_per_stream_reproducibility": True,
+            "require_fault_isolation": True,
+            "min_isolated_faults": 1,
+            "require_shared_runtime_identity": True,
+            "require_quiescent_snapshot": True,
+        },
+    }
+
+
+def write_multistream_report(root: Path, payload: object) -> Path:
+    path = (
+        root
+        / "outputs"
+        / "diagnostics"
+        / "multistream_stability_public_v2_bytetrack"
+        / "multistream_stability_report.json"
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
 class AcceptanceReportTest(unittest.TestCase):
+    def test_health_summary_requires_full_profile_and_all_named_gates(self) -> None:
+        module = load_acceptance_module()
+        required_names = [
+            "py_compile",
+            "unit_tests",
+            "smoke_test_pipeline",
+            "checkpoint_registry",
+            "artifact_audit",
+            "baseline_comparison",
+            "serving_regression",
+            "stream_stability",
+            "multistream_stability",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "outputs" / "diagnostics" / "health_check.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(
+                json.dumps(
+                    {
+                        "profile": "core",
+                        "status": "ok",
+                        "checks": [
+                            {"name": name, "status": "ok"}
+                            for name in required_names[:3]
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            core = module.summarize_health_check(root)
+            path.write_text(
+                json.dumps(
+                    {
+                        "profile": "full",
+                        "status": "ok",
+                        "checks": [
+                            {"name": name, "status": "ok"}
+                            for name in required_names
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            full = module.summarize_health_check(root)
+
+        self.assertEqual(core["status"], "fail")
+        self.assertIn("multistream_stability", core["missing_checks"])
+        self.assertEqual(full["status"], "pass")
+        self.assertEqual(full["missing_checks"], [])
+
+    def test_build_report_includes_multistream_stability_gate(self) -> None:
+        module = load_acceptance_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            report = module.build_acceptance_report(Path(tmp))
+
+        self.assertIn("multistream_stability", report["checks"])
+
+    def test_multistream_summary_requires_complete_frames_and_one_model(self) -> None:
+        module = load_acceptance_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = write_multistream_report(root, complete_multistream_payload())
+            shared = module.summarize_multistream_stability(root)
+            payload = complete_multistream_payload()
+            payload["metrics"]["model_load_count"] = 2
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            duplicated = module.summarize_multistream_stability(root)
+            payload = complete_multistream_payload()
+            payload["metrics"]["frames_processed"] = 299
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            incomplete = module.summarize_multistream_stability(root)
+
+        self.assertEqual(shared["status"], "pass")
+        self.assertEqual(shared["model_load_count"], 1)
+        self.assertEqual(duplicated["status"], "fail")
+        self.assertEqual(incomplete["status"], "fail")
+
+    def test_multistream_summary_requires_new_evidence_classes(self) -> None:
+        module = load_acceptance_module()
+
+        def replace_stream_hashes(payload: dict[str, Any], sha256: str) -> None:
+            for cycle in payload["metrics"]["per_stream_cycle_signatures"]:
+                cycle["streams"]["a"]["sha256"] = sha256
+
+        def invalidate_unused_gpu_gate(payload: dict[str, Any]) -> None:
+            payload["metrics"]["gpu_peak_growth_mb"] = None
+            payload["gates"]["max_gpu_growth_mb"] = "unbounded"
+
+        def duplicate_accounted_fault(payload: dict[str, Any]) -> None:
+            metrics = payload["metrics"]
+            metrics["failed_updates"] = 2
+            metrics["fault_injections"] = 2
+            metrics["isolated_faults"] = 2
+            metrics["fault_recoveries"] = 2
+            metrics["service_runtime"]["failed_updates"] = 2
+            second_event = dict(metrics["fault_events"][0])
+            second_event["cycle"] = 1
+            metrics["fault_events"].append(second_event)
+
+        mutations = {
+            "missing signatures": lambda payload: payload["metrics"].pop(
+                "per_stream_cycle_signatures"
+            ),
+            "changed cycle hash": lambda payload: payload["metrics"][
+                "per_stream_cycle_signatures"
+            ][1]["streams"]["a"].update({"sha256": "different"}),
+            "malformed signature hash": lambda payload: replace_stream_hashes(
+                payload, "not-a-sha256"
+            ),
+            "missing stream cycle signature": lambda payload: payload["metrics"][
+                "per_stream_cycle_signatures"
+            ][1]["streams"].pop("c"),
+            "missing isolation": lambda payload: payload["metrics"].update(
+                {"isolated_faults": 0}
+            ),
+            "wrong fault semantics": lambda payload: payload["metrics"][
+                "fault_events"
+            ][0].update({"error_code": "processing_error"}),
+            "unaccounted failed update": lambda payload: payload["metrics"].update(
+                {"failed_updates": 2}
+            ),
+            "runtime failed update mismatch": lambda payload: payload["metrics"][
+                "service_runtime"
+            ].update({"failed_updates": 0}),
+            "duplicate runtime": lambda payload: payload["metrics"].update(
+                {"runtime_instance_ids": ["runtime-1", "runtime-2"]}
+            ),
+            "service runtime mismatch": lambda payload: payload["metrics"].update(
+                {"service_runtime_instance_id": "runtime-2"}
+            ),
+            "snapshot runtime mismatch": lambda payload: payload["metrics"][
+                "service_runtime"
+            ].update({"service_runtime_instance_id": "runtime-2"}),
+            "snapshot runtime set mismatch": lambda payload: payload["metrics"][
+                "service_runtime"
+            ].update({"runtime_instance_ids": ["runtime-2"]}),
+            "snapshot stream runtime mismatch": lambda payload: payload["metrics"][
+                "service_runtime"
+            ]["per_stream_runtime_instance_ids"].update({"c": "runtime-2"}),
+            "snapshot runtime consistency false": lambda payload: payload["metrics"][
+                "service_runtime"
+            ].update({"runtime_identity_consistent": False}),
+            "missing stream runtime": lambda payload: payload["metrics"][
+                "per_stream_runtime_instance_ids"
+            ].pop("c"),
+            "live snapshot": lambda payload: payload["metrics"].update(
+                {"snapshot_mode": "live"}
+            ),
+            "reversed snapshot timestamps": lambda payload: payload["metrics"].update(
+                {"snapshot_started_at": 12.0, "snapshot_finished_at": 11.0}
+            ),
+            "snapshot timestamp mismatch": lambda payload: payload["metrics"][
+                "service_runtime"
+            ].update({"snapshot_finished_at": 11.5}),
+            "nonfinite snapshot timestamp": lambda payload: payload["metrics"][
+                "service_runtime"
+            ].update({"snapshot_finished_at": float("inf")}),
+            "nonfinite snapshot start": lambda payload: payload["metrics"][
+                "service_runtime"
+            ].update({"snapshot_started_at": float("nan")}),
+            "active operation": lambda payload: payload["metrics"][
+                "service_runtime"
+            ].update({"active_operations": 1}),
+            "insufficient worker threads": lambda payload: payload["metrics"].update(
+                {"worker_threads": 1}
+            ),
+            "max active stream mismatch": lambda payload: payload["metrics"].update(
+                {"max_active_streams": 2}
+            ),
+            "max active tracks exceeded": lambda payload: payload["metrics"].update(
+                {"max_active_tracks_total": 301}
+            ),
+            "aggregate cycle mismatch": lambda payload: payload["metrics"].update(
+                {
+                    "cycle_signatures": [
+                        {
+                            "inference_calls": 20,
+                            "prediction_status_counts": {"ok": 10},
+                        },
+                        {
+                            "inference_calls": 19,
+                            "prediction_status_counts": {"ok": 10},
+                        },
+                    ]
+                }
+            ),
+            "disabled aggregate cycle gate": lambda payload: payload["gates"].update(
+                {"require_cycle_reproducibility": False}
+            ),
+            "duplicate accounted fault": duplicate_accounted_fault,
+            "per-stream frame mismatch": lambda payload: payload["metrics"][
+                "per_stream_processed_frames"
+            ].update({"c": 99}),
+            "resource gate exceeded": lambda payload: payload["metrics"].update(
+                {"rss_peak_growth_mb": 65.0}
+            ),
+            "checkpoint mismatch": lambda payload: payload[
+                "checkpoint_resolution"
+            ].update({"checkpoint_id": "candidate"}),
+            "checkpoint fallback": lambda payload: payload[
+                "checkpoint_resolution"
+            ].update({"fallback_used": True}),
+            "disabled formal gate": lambda payload: payload["gates"].update(
+                {"require_fault_isolation": False}
+            ),
+            "malformed nullable gpu gate": invalidate_unused_gpu_gate,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = write_multistream_report(root, complete_multistream_payload())
+            complete = module.summarize_multistream_stability(root)
+            results = {}
+            for name, mutate in mutations.items():
+                payload = complete_multistream_payload()
+                mutate(payload)
+                path.write_text(json.dumps(payload), encoding="utf-8")
+                results[name] = module.summarize_multistream_stability(root)
+
+        self.assertEqual(complete["status"], "pass")
+        self.assertEqual(complete["signature_streams"], ["a", "b", "c"])
+        self.assertEqual(complete["runtime_instance_count"], 1)
+        self.assertEqual(complete["isolated_faults"], 1)
+        self.assertEqual(complete["snapshot_mode"], "quiescent")
+        self.assertEqual(complete["worker_threads"], 3)
+        for name, result in results.items():
+            with self.subTest(name=name):
+                self.assertEqual(result["status"], "fail")
+
+    def test_multistream_summary_fails_closed_on_malformed_json_types(self) -> None:
+        module = load_acceptance_module()
+        malformed_payloads = []
+        for key, value in (
+            ("expected_frames", "three hundred"),
+            ("worker_threads", "three"),
+            ("elapsed_seconds", float("nan")),
+            ("elapsed_seconds", float("inf")),
+            ("fault_events", {"isolated": True}),
+            ("runtime_instance_ids", {"runtime-1": True}),
+            ("snapshot_started_at", {"seconds": 10}),
+            ("per_stream_cycle_signatures", "same"),
+            ("processing_fps", float("nan")),
+            ("rss_peak_growth_mb", float("inf")),
+            ("gpu_peak_growth_mb", float("-inf")),
+            ("snapshot_started_at", float("nan")),
+            ("snapshot_finished_at", float("inf")),
+        ):
+            payload = complete_multistream_payload()
+            payload["metrics"][key] = value
+            malformed_payloads.append(payload)
+        payload = complete_multistream_payload()
+        payload["gates"] = ["expected_streams"]
+        malformed_payloads.append(payload)
+        malformed_payloads.extend((["not", "an", "object"], {"metrics": "bad"}))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            results = []
+            for payload in malformed_payloads:
+                write_multistream_report(root, payload)
+                results.append(module.summarize_multistream_stability(root))
+
+        self.assertTrue(results)
+        self.assertTrue(all(result["status"] == "fail" for result in results))
+
     def test_build_report_includes_checkpoint_registry_gate(self) -> None:
         module = load_acceptance_module()
         with tempfile.TemporaryDirectory() as tmp:
@@ -354,7 +754,26 @@ class AcceptanceReportTest(unittest.TestCase):
                 (root / rel).write_text("stub", encoding="utf-8")
 
             (root / "outputs" / "diagnostics" / "health_check.json").write_text(
-                json.dumps({"status": "ok", "checks": [{"name": "unit_tests", "status": "ok"}]}),
+                json.dumps(
+                    {
+                        "profile": "full",
+                        "status": "ok",
+                        "checks": [
+                            {"name": name, "status": "ok"}
+                            for name in (
+                                "py_compile",
+                                "unit_tests",
+                                "smoke_test_pipeline",
+                                "checkpoint_registry",
+                                "artifact_audit",
+                                "baseline_comparison",
+                                "serving_regression",
+                                "stream_stability",
+                                "multistream_stability",
+                            )
+                        ],
+                    }
+                ),
                 encoding="utf-8",
             )
             (root / "outputs" / "diagnostics" / "checkpoint_registry_audit.json").write_text(
@@ -547,6 +966,18 @@ class AcceptanceReportTest(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
+            multistream_report = (
+                root
+                / "outputs"
+                / "diagnostics"
+                / "multistream_stability_public_v2_bytetrack"
+                / "multistream_stability_report.json"
+            )
+            multistream_report.parent.mkdir(parents=True)
+            multistream_report.write_text(
+                json.dumps(complete_multistream_payload()),
+                encoding="utf-8",
+            )
             (root / "outputs" / "diagnostics" / "tracker_lifecycle_tuning" / "tracker_lifecycle_tuning.json").write_text(
                 json.dumps(
                     {
@@ -591,6 +1022,7 @@ class AcceptanceReportTest(unittest.TestCase):
         self.assertEqual(report["checks"]["bytetrack_checkpoint"]["status"], "pass")
         self.assertEqual(report["checks"]["serving_regression"]["status"], "pass")
         self.assertEqual(report["checks"]["stream_stability"]["status"], "pass")
+        self.assertEqual(report["checks"]["multistream_stability"]["status"], "pass")
         self.assertEqual(report["checks"]["manual_review_packet"]["status"], "pass")
         self.assertEqual(report["checks"]["manual_review_packet"]["num_cases"], 12)
         self.assertEqual(report["checks"]["manual_review_results"]["status"], "pass")

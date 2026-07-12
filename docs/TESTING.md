@@ -29,6 +29,7 @@ python scripts/health_check.py --profile full --device auto
 python scripts/health_check.py --profile full --strict --device auto
 python scripts/audit_checkpoint_registry.py --registry configs/checkpoint_registry.yaml
 python scripts/run_serving_regression_suite.py --config configs/serving_regression_public_v2_bytetrack.yaml
+python scripts/run_multistream_stability_test.py --config configs/multistream_stability_public_v2_bytetrack.yaml
 ```
 
 checkpoint 审计会逐 profile 校验 SHA-256、模型/数据契约、坐标系、tracker 兼容性和 fallback 结果。serving 报告还会检查三场景的 `ok_ratio`、`no_predict_ratio`、端到端 FPS、未来步数、no-predict 空轨迹语义和质量字段完整性；正式 ByteTrack 门禁要求 `checkpoint_id=public_v2_bytetrack_20260710` 且 `fallback_used=false`。
@@ -42,7 +43,18 @@ python scripts/run_stream_stability_test.py --config configs/stream_stability_pu
 
 检查 session 变化是否自动 reset、乱序帧是否在 tracker 前拒绝、处理失败后是否可重试；稳定性报告要求全部帧处理、拒绝/失败为 0，并满足 RSS/GPU 增长、FPS 和最大活跃轨迹门禁。
 
-完整回归会额外运行 checkpoint registry audit、artifact audit、baseline comparison、serving regression 和 stream stability。
+多流并发与共享模型：
+
+```powershell
+python -m unittest tests.test_multistream_serving tests.test_multistream_stability
+python scripts/run_multistream_stability_test.py --config configs/multistream_stability_public_v2_bytetrack.yaml --device auto
+```
+
+正式报告要求 `active_streams == max_active_streams == expected_streams`、`worker_threads >= expected_streams`，最大活跃轨迹总量不超过配置上限，elapsed/FPS/RSS/GPU 数值均为有限值。聚合 `cycle_signatures` 必须跨 cycle 一致，每路在每个 cycle 还必须有合法 SHA-256 签名，且同一路签名跨 cycle 一致；`runtime_instance_ids` 必须恰好包含一个非空值，并与 service 及全部逐流 runtime ID 一致。最终证据必须来自 `snapshot_mode=quiescent` 的快照，顶层与 `service_runtime` 的身份和起止时间逐项一致，时间有效且 `active_operations=0`。
+
+门禁会在已建立历史的目标流中故意重复一次已接收帧，要求观察到 `FrameOrderError(code=frame_order)`，目标流正确帧重试成功、其他流成功且 reset 计数不变。因此正式报告预期 `failed_updates == fault_injections == isolated_faults == fault_recoveries == 1`，同时 `unexpected_errors=0`、forward inference failure 和容量拒绝为 `0`。当前共享 runtime 仍用锁串行执行 model forward；这个门禁验证状态隔离、证据完整性和有界资源，不代表生产并发压力或安全认证。
+
+完整回归会额外运行 checkpoint registry audit、artifact audit、baseline comparison、serving regression、single-stream stability 和 multi-stream stability。
 Windows 多 Python 环境下，若默认 `python` 缺少 PyTorch，请使用 `py -3.11 scripts/health_check.py --profile full --device auto`。
 
 生成当前验收就绪汇总：
@@ -55,7 +67,7 @@ py -3.11 scripts/generate_acceptance_report.py
 - `outputs/diagnostics/acceptance_report.json`
 - `outputs/diagnostics/acceptance_report.md`
 
-报告状态为 `ready_with_warnings` 表示工程闭环和关键指标证据齐全，但仍保留公开视频伪标签、未标定像素坐标和拥挤 tracker 风险；这不是生产安全验收通过。若已导出人工核验清单，报告会额外检查 `outputs/diagnostics/manual_review_cases.json` 和 `outputs/diagnostics/manual_review_summary.json`。
+报告状态为 `ready_with_warnings` 表示工程闭环和关键指标证据齐全，但仍保留公开视频伪标签、未标定像素坐标和拥挤 tracker 风险；这不是生产安全验收通过。若已导出人工核验清单，报告会额外检查 `outputs/diagnostics/manual_review_cases.json` 和 `outputs/diagnostics/manual_review_summary.json`。multi-stream acceptance 会独立复核逐流签名、预期故障核销、共享 runtime 身份与 quiescent 快照，不直接信任 runner 自报的 `status=pass`。
 
 ## 2. 基础链路烟测
 
@@ -267,7 +279,7 @@ python scripts/tune_tracker_lifecycle.py `
 - `outputs/diagnostics/tracker_lifecycle_tuning/tracker_lifecycle_tuning.json`
 - `outputs/diagnostics/tracker_lifecycle_tuning/tracker_lifecycle_tuning.md`
 
-当前结论：类别隔离 `byte_track_default` 通过固定选择规则。相对 `simple_iou_baseline`，拥挤横穿 `history_too_short` 下降约 `56.64%`，总样本增加约 `4.47%`，velocity jump 下降约 `31.25%`，ID switch proxy 下降约 `53.61%`。`--candidate` 会自动补入 baseline，适合增量复验。
+当前结论：实例级 ID 隔离的 `byte_track_default` 通过固定选择规则。相对 `simple_iou_baseline`，拥挤横穿 `history_too_short` 下降约 `56.54%`，总样本增加约 `6.03%`，velocity jump 下降约 `56.25%`，ID switch proxy 下降约 `51.20%`。`--candidate` 会自动补入 baseline，适合增量复验。
 
 历史 center fallback 候选仍不采纳：
 
