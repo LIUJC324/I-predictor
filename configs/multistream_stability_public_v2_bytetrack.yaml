@@ -1,0 +1,53 @@
+# 三路摄像头共享单模型的并发资源与故障隔离门禁。
+multistream:
+  checkpoint_profile: bytetrack_public_v2
+  checkpoint_registry: configs/checkpoint_registry.yaml
+  expected_checkpoint_id: public_v2_bytetrack_20260710
+  allow_checkpoint_fallback: false
+  output_dir: outputs/diagnostics/multistream_stability_public_v2_bytetrack
+  device: auto
+  cycles: 2
+  worker_threads: 3
+  max_streams: 3
+  idle_timeout_seconds: 0.0
+  memory_sample_interval_rounds: 15
+  coordinate_frame: pixel
+  history_size: 8
+  min_track_age: 8
+  max_detection_bbox_area_ratio: 1.0
+  max_prediction_bbox_area_ratio: 1.0
+  byte_track_frame_rate: 30
+  byte_track_high_threshold: 0.25
+  byte_track_low_threshold: 0.10
+  byte_track_new_track_threshold: 0.25
+  byte_track_buffer: 30
+  byte_track_match_threshold: 0.80
+  byte_track_fuse_score: true
+  fault_injection:
+    enabled: true
+    mode: frame_order
+    stream_id: dark_tunnel
+    cycle: 0
+    frame_number: 15
+    expected_exception: FrameOrderError
+  streams:
+    - id: crowded_crosswalk
+      frames: datasets/motion_samples/public_video_v2_bytetrack/clips/mixkit_4401_crosswalk_crowd/frames.jsonl
+    - id: dark_tunnel
+      frames: datasets/motion_samples/public_video_v2_bytetrack/clips/mixkit_2026_dark_tunnel/frames.jsonl
+    - id: sunny_crowded
+      frames: datasets/motion_samples/public_video_v2_bytetrack/clips/mixkit_4442_times_square_sunny/frames.jsonl
+
+gates:
+  expected_streams: 3
+  min_processing_fps: 10.0
+  max_rss_growth_mb: 64.0
+  max_gpu_growth_mb: 64.0
+  max_active_tracks_total: 300
+  max_model_load_count: 1
+  require_cycle_reproducibility: true
+  require_per_stream_reproducibility: true
+  require_fault_isolation: true
+  min_isolated_faults: 1
+  require_shared_runtime_identity: true
+  require_quiescent_snapshot: true
