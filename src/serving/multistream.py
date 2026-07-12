@@ -52,7 +52,7 @@ class _StreamSlot:
     successful_updates: int = 0
     failed_updates: int = 0
     predictions_emitted: int = 0
-    quarantined: bool = False
+    quarantine_event: threading.Event = field(default_factory=threading.Event)
     quarantine_error: Exception | None = None
 
 
@@ -147,6 +147,7 @@ class MultiStreamPredictionService:
                         self._max_active_streams,
                         len(self._slots),
                     )
+                self._raise_if_slot_quarantined(slot, normalized)
                 slot.updates_received += 1
                 slot.last_activity = now
                 predecessor, completion = self._begin_slot_turn_locked(slot)
@@ -181,13 +182,7 @@ class MultiStreamPredictionService:
 
             predecessor.wait()
             with slot.lock:
-                if slot.quarantined:
-                    error = RuntimeError(
-                        f"stream {normalized!r} pipeline is quarantined after reset failure"
-                    )
-                    if slot.quarantine_error is not None:
-                        raise error from slot.quarantine_error
-                    raise error
+                self._raise_if_slot_quarantined(slot, normalized)
                 try:
                     predictions = slot.pipeline.update(frame)
                 except StreamInputError:
@@ -207,7 +202,7 @@ class MultiStreamPredictionService:
             if (
                 not isinstance(exc, StreamInputError)
                 and not cleanup_attempted
-                and not slot.quarantined
+                and not slot.quarantine_event.is_set()
             ):
                 cleanup_attempted = True
                 with slot.lock:
@@ -222,14 +217,15 @@ class MultiStreamPredictionService:
                 slot.last_activity = failed_at
                 self._failed_updates += 1
                 if (
-                    slot.successful_updates == 0
+                    not isinstance(exc, StreamInputError)
+                    and slot.successful_updates == 0
                     and slot.in_flight == 0
                     and self._slots.get(normalized) is slot
                 ):
                     self._slots.pop(normalized)
                     self._failed_stream_initializations += 1
                 elif (
-                    slot.quarantined
+                    slot.quarantine_event.is_set()
                     and slot.in_flight == 0
                     and self._slots.get(normalized) is slot
                 ):
@@ -255,6 +251,7 @@ class MultiStreamPredictionService:
         slot: _StreamSlot | None = None
         predecessor: threading.Event | None = None
         completion: threading.Event | None = None
+        turn_started = False
         try:
             with self._condition:
                 self._begin_operation_locked()
@@ -262,40 +259,44 @@ class MultiStreamPredictionService:
                 slot = self._slots.get(normalized)
                 if slot is None:
                     return False
+                self._raise_if_slot_quarantined(slot, normalized)
                 predecessor, completion = self._begin_slot_turn_locked(slot)
+                turn_started = True
             predecessor.wait()
             with slot.lock:
+                self._raise_if_slot_quarantined(slot, normalized)
                 try:
                     slot.pipeline.reset()
                 except Exception as exc:
-                    slot.quarantined = True
                     slot.quarantine_error = exc
+                    slot.quarantine_event.set()
                     raise
-                else:
-                    slot.quarantined = False
-                    slot.quarantine_error = None
             return True
         finally:
             if operation_started:
-                if slot is not None:
+                if turn_started and slot is not None:
                     try:
                         finished_at = float(self._clock())
                     except Exception:
                         finished_at = slot.last_activity
-                with self._condition:
-                    try:
-                        if slot is not None:
+                    with self._condition:
+                        try:
                             slot.in_flight -= 1
                             slot.last_activity = finished_at
                             if (
-                                slot.quarantined
+                                slot.quarantine_event.is_set()
                                 and slot.in_flight == 0
                                 and self._slots.get(normalized) is slot
                             ):
                                 self._slots.pop(normalized)
-                    finally:
-                        if completion is not None:
-                            completion.set()
+                                if slot.successful_updates == 0:
+                                    self._failed_stream_initializations += 1
+                        finally:
+                            if completion is not None:
+                                completion.set()
+                            self._finish_operation_locked()
+                else:
+                    with self._condition:
                         self._finish_operation_locked()
 
     def remove_stream(self, stream_id: str) -> bool:
@@ -466,15 +467,23 @@ class MultiStreamPredictionService:
         try:
             slot.pipeline.reset()
         except Exception as reset_error:
-            slot.quarantined = True
             slot.quarantine_error = reset_error
+            slot.quarantine_event.set()
             update_error.add_note(
                 "pipeline reset failed after update error: "
                 f"{type(reset_error).__name__}: {reset_error}"
             )
-        else:
-            slot.quarantined = False
-            slot.quarantine_error = None
+
+    @staticmethod
+    def _raise_if_slot_quarantined(slot: _StreamSlot, stream_id: str) -> None:
+        if not slot.quarantine_event.is_set():
+            return
+        error = RuntimeError(
+            f"stream {stream_id!r} pipeline is quarantined after reset failure"
+        )
+        if slot.quarantine_error is not None:
+            raise error from slot.quarantine_error
+        raise error
 
     @staticmethod
     def _reset_slot(slot: _StreamSlot) -> None:

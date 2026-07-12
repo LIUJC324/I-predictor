@@ -897,7 +897,7 @@ class MultiStreamPredictionServiceTest(unittest.TestCase):
             if service is None:
                 return
 
-            with ThreadPoolExecutor(max_workers=2) as executor:
+            with ThreadPoolExecutor(max_workers=3) as executor:
                 first = executor.submit(
                     service.update,
                     "camera_a",
@@ -917,6 +917,14 @@ class MultiStreamPredictionServiceTest(unittest.TestCase):
                                 timeout=1.0,
                             )
                         )
+                    queued_reset = executor.submit(service.reset_stream, "camera_a")
+                    with service._condition:
+                        self.assertTrue(
+                            service._condition.wait_for(
+                                lambda: service._active_operations == 3,
+                                timeout=1.0,
+                            )
+                        )
                     release_first.set()
                     with self.assertRaisesRegex(
                         RuntimeError,
@@ -928,6 +936,11 @@ class MultiStreamPredictionServiceTest(unittest.TestCase):
                         "pipeline is quarantined",
                     ) as second_error:
                         second.result(timeout=2.0)
+                    with self.assertRaisesRegex(
+                        RuntimeError,
+                        "pipeline is quarantined",
+                    ) as reset_error:
+                        queued_reset.result(timeout=2.0)
                 finally:
                     release_first.set()
 
@@ -938,6 +951,7 @@ class MultiStreamPredictionServiceTest(unittest.TestCase):
                 )
             )
             self.assertIsInstance(second_error.exception.__cause__, ValueError)
+            self.assertIsInstance(reset_error.exception.__cause__, ValueError)
             self.assertEqual(pipelines[0].update_frames, [0])
             self.assertEqual(pipelines[0].reset_count, 1)
             self.assertEqual(service.runtime_stats()["active_streams"], 0)
@@ -949,6 +963,154 @@ class MultiStreamPredictionServiceTest(unittest.TestCase):
 
         self.assertEqual(len(pipelines), 2)
         self.assertEqual(pipelines[1].update_frames, [2])
+
+    def test_quarantine_rejects_new_admission_without_appending_turn(self) -> None:
+        lock_exit_started = threading.Event()
+        release_lock_exit = threading.Event()
+
+        class BlockingExitLock:
+            def __init__(self) -> None:
+                self._lock = threading.RLock()
+
+            def __enter__(self) -> BlockingExitLock:
+                self._lock.acquire()
+                return self
+
+            def __exit__(self, *_: object) -> None:
+                lock_exit_started.set()
+                if not release_lock_exit.wait(2.0):
+                    raise TimeoutError("slot lock exit was not released")
+                self._lock.release()
+
+        class ResetFailingPipeline(FakePipeline):
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                super().__init__(*args, **kwargs)
+                self.fail_updates = False
+                self.update_frames: list[int] = []
+
+            def update(self, frame: FrameDetections) -> list[str]:
+                self.update_frames.append(frame.frame_index)
+                if self.fail_updates:
+                    raise RuntimeError("existing stream update failed")
+                self.frames_processed += 1
+                return [frame.session_id]
+
+            def reset(self) -> None:
+                self.reset_count += 1
+                raise ValueError("existing stream reset failed")
+
+        pipelines: list[FakePipeline] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            service, _ = self._build_fake_service(
+                Path(tmp),
+                pipeline_registry=pipelines,
+                pipeline_type=ResetFailingPipeline,
+            )
+            self.assertIsNotNone(service)
+            if service is None:
+                return
+            self.assertEqual(
+                service.update("camera_a", make_frame("camera_a", 0)),
+                ["camera_a_session"],
+            )
+            pipeline = pipelines[0]
+            pipeline.fail_updates = True
+            with service._condition:
+                slot = service._slots["camera_a"]
+                slot.lock = BlockingExitLock()
+
+            with ThreadPoolExecutor(max_workers=3) as executor:
+                failing = executor.submit(
+                    service.update,
+                    "camera_a",
+                    make_frame("camera_a", 1),
+                )
+                try:
+                    self.assertTrue(lock_exit_started.wait(1.0))
+                    with service._condition:
+                        quarantined_tail = slot.turn_tail
+                    rejected_update = executor.submit(
+                        service.update,
+                        "camera_a",
+                        make_frame("camera_a", 2),
+                    )
+                    rejected_reset = executor.submit(service.reset_stream, "camera_a")
+                    with self.assertRaisesRegex(
+                        RuntimeError,
+                        "pipeline is quarantined",
+                    ) as update_error:
+                        rejected_update.result(timeout=1.0)
+                    with self.assertRaisesRegex(
+                        RuntimeError,
+                        "pipeline is quarantined",
+                    ) as reset_error:
+                        rejected_reset.result(timeout=1.0)
+                    self.assertIsInstance(update_error.exception.__cause__, ValueError)
+                    self.assertIsInstance(reset_error.exception.__cause__, ValueError)
+                    with service._condition:
+                        self.assertEqual(service._active_operations, 1)
+                        self.assertEqual(slot.in_flight, 1)
+                        self.assertIs(slot.turn_tail, quarantined_tail)
+                finally:
+                    release_lock_exit.set()
+
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    "existing stream update failed",
+                ):
+                    failing.result(timeout=2.0)
+
+            self.assertEqual(pipeline.update_frames, [0, 1])
+            self.assertEqual(pipeline.reset_count, 1)
+            self.assertEqual(service.runtime_stats()["active_streams"], 0)
+            self.assertEqual(
+                service.update("camera_a", make_frame("camera_a", 3)),
+                ["camera_a_session"],
+            )
+
+        self.assertEqual(len(pipelines), 2)
+        self.assertEqual(pipelines[1].update_frames, [3])
+
+    def test_first_input_rejection_keeps_stream_slot_for_retry(self) -> None:
+        class FirstInputRejectingPipeline(FakePipeline):
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                super().__init__(*args, **kwargs)
+                self.update_frames: list[int] = []
+
+            def update(self, frame: FrameDetections) -> list[str]:
+                self.update_frames.append(frame.frame_index)
+                if frame.frame_index == 0:
+                    raise serving_api.FrameValidationError(
+                        "invalid first frame",
+                        code="frame_validation",
+                    )
+                self.frames_processed += 1
+                return [frame.session_id]
+
+        pipelines: list[FakePipeline] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            service, _ = self._build_fake_service(
+                Path(tmp),
+                pipeline_registry=pipelines,
+                pipeline_type=FirstInputRejectingPipeline,
+            )
+            self.assertIsNotNone(service)
+            if service is None:
+                return
+
+            with self.assertRaises(serving_api.FrameValidationError):
+                service.update("camera_a", make_frame("camera_a", 0))
+            self.assertEqual(
+                service.update("camera_a", make_frame("camera_a", 1)),
+                ["camera_a_session"],
+            )
+            stats = service.runtime_stats()
+
+        self.assertEqual(len(pipelines), 1)
+        self.assertEqual(pipelines[0].update_frames, [0, 1])
+        self.assertEqual(pipelines[0].reset_count, 0)
+        self.assertEqual(stats["active_streams"], 1)
+        self.assertEqual(stats["failed_stream_initializations"], 0)
 
     def test_frame_order_rejection_does_not_reset_existing_stream(self) -> None:
         class FrameOrderPipeline(FakePipeline):
