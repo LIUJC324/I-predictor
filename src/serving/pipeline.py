@@ -9,8 +9,8 @@ from typing import Any, Iterable, List, Optional
 import numpy as np
 
 from src.data.structures import FrameDetections, TrackObservation, TrajectoryPrediction
-from src.prediction.models import build_motion_predictor
 from src.serving.coordinates import HomographyProjector, normalize_coordinate_frame
+from src.serving.model_runtime import PredictionModelRuntime
 from src.serving.runtime import StreamLifecycle
 from src.tracking import build_track_manager
 
@@ -59,23 +59,37 @@ class MotionPredictionPipeline:
     non-`ok` prediction_status and empty future points.
     """
 
-    def __init__(self, config: PredictionPipelineConfig) -> None:
+    def __init__(
+        self,
+        config: PredictionPipelineConfig,
+        *,
+        model_runtime: PredictionModelRuntime | None = None,
+    ) -> None:
         self.config = config
         self.coordinate_frame = normalize_coordinate_frame(config.coordinate_frame)
-        self.torch = __import__("torch")
-        self.device, self.device_note = self._resolve_device(config.device)
-        checkpoint = self.torch.load(Path(config.checkpoint_path).resolve(), map_location="cpu", weights_only=False)
-        self.checkpoint_config = checkpoint.get("config", {}) if isinstance(checkpoint, dict) else {}
-        self.model_cfg = dict(self.checkpoint_config.get("model", {}))
-        self.data_cfg = dict(self.checkpoint_config.get("data", {}))
+        runtime = model_runtime or PredictionModelRuntime(
+            checkpoint_path=config.checkpoint_path,
+            device=config.device,
+        )
+        configured_checkpoint = Path(config.checkpoint_path).resolve()
+        if runtime.checkpoint_path != configured_checkpoint:
+            raise ValueError(
+                f"model runtime checkpoint {runtime.checkpoint_path} does not match "
+                f"pipeline checkpoint {configured_checkpoint}"
+            )
+        self.model_runtime = runtime
+        self.torch = runtime.torch
+        self.device = runtime.device
+        self.device_note = runtime.device_note
+        self.checkpoint_config = runtime.checkpoint_config
+        self.model_cfg = runtime.model_cfg
+        self.data_cfg = runtime.data_cfg
         self.agent_centric = bool(self.data_cfg.get("agent_centric", False))
         self.quality_feature_schema = str(self.data_cfg.get("quality_feature_schema", "legacy_v1"))
         self.future_steps = int(self.model_cfg.get("future_steps", 5))
         self.spatial_size = int(self.data_cfg.get("spatial_size", 32))
         self.spatial_channels = int(self.model_cfg.get("spatial_channels", self.data_cfg.get("spatial_channels", 6)))
-        self.model = build_motion_predictor(self.model_cfg).to(self.device)
-        self.model.load_state_dict(checkpoint["model_state_dict"])
-        self.model.eval()
+        self.model = runtime.model
         self.tracker = build_track_manager(
             tracker_type=config.tracker_type,
             iou_threshold=config.tracker_iou_threshold,
@@ -119,6 +133,7 @@ class MotionPredictionPipeline:
             "tracker_type": self.config.tracker_type,
             "session_transition_policy": self.config.session_transition_policy,
             "frame_order_policy": self.config.frame_order_policy,
+            "runtime_instance_id": self.model_runtime.runtime_instance_id,
         }
 
     def update(self, frame: FrameDetections) -> List[TrajectoryPrediction]:
@@ -172,7 +187,7 @@ class MotionPredictionPipeline:
             device=self.device,
         )
         recent_error = self.torch.zeros((1, 4), dtype=self.torch.float32, device=self.device)
-        output = self.model(
+        output = self.model_runtime.forward(
             history_states=history_states.to(self.device),
             spatial_tensor=spatial_tensor,
             quality_features=quality_features.to(self.device),
@@ -253,6 +268,9 @@ class MotionPredictionPipeline:
             "association_velocity_cosine": float(quality.get("association_velocity_cosine", 1.0)),
             "tracker_is_sort_like": float(quality.get("tracker_is_sort_like", 0.0)),
             "tracker_is_byte_track": float(quality.get("tracker_is_byte_track", 0.0)),
+            "byte_track_instance_scoped_ids": float(
+                quality.get("byte_track_instance_scoped_ids", 0.0)
+            ),
         }
 
     def _encode_history_states(self, history: List[TrackObservation]) -> tuple[Any, Optional[tuple[float, float, float]]]:
@@ -373,16 +391,7 @@ class MotionPredictionPipeline:
         return self._project_if_needed(points)
 
     def _resolve_device(self, requested: str) -> tuple[Any, str]:
-        normalized = requested.lower()
-        if normalized == "auto":
-            if self.torch.cuda.is_available():
-                return self.torch.device("cuda:0"), "auto->cuda:0"
-            return self.torch.device("cpu"), "auto->cpu"
-        if normalized.startswith("cuda"):
-            if self.torch.cuda.is_available():
-                return self.torch.device(requested), f"manual->{requested}"
-            return self.torch.device("cpu"), f"manual->{requested} (fallback cpu)"
-        return self.torch.device("cpu"), f"manual->{requested}"
+        return PredictionModelRuntime.resolve_device(self.torch, requested)
 
 
 def write_predictions_jsonl(path: str | Path, predictions: Iterable[TrajectoryPrediction]) -> None:
