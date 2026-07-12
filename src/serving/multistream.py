@@ -430,19 +430,62 @@ class MultiStreamPredictionService:
                     "service_predictions_emitted": slot.predictions_emitted,
                 }
         runtime_snapshot = self.model_runtime.snapshot()
+        service_runtime_instance_id = str(
+            runtime_snapshot.get("runtime_instance_id") or ""
+        ).strip()
+        per_stream_runtime_instance_ids = {
+            stream_id: str(stream_stats.get("runtime_instance_id") or "").strip()
+            for stream_id, stream_stats in sorted(per_stream.items())
+        }
+        missing_runtime_instance_id_streams = sorted(
+            stream_id
+            for stream_id, runtime_instance_id in (
+                per_stream_runtime_instance_ids.items()
+            )
+            if not runtime_instance_id
+        )
+        mismatched_runtime_instance_id_streams = sorted(
+            stream_id
+            for stream_id, runtime_instance_id in (
+                per_stream_runtime_instance_ids.items()
+            )
+            if (
+                service_runtime_instance_id
+                and runtime_instance_id
+                and runtime_instance_id != service_runtime_instance_id
+            )
+        )
         runtime_instance_ids = sorted(
             {
-                str(stream_stats["runtime_instance_id"])
-                for stream_stats in per_stream.values()
-                if stream_stats.get("runtime_instance_id")
+                runtime_instance_id
+                for runtime_instance_id in (
+                    service_runtime_instance_id,
+                    *per_stream_runtime_instance_ids.values(),
+                )
+                if runtime_instance_id
             }
         )
+        service_runtime_identity_missing = not service_runtime_instance_id
         return {
             **snapshot,
             "snapshot_mode": mode,
             "snapshot_started_at": started_at,
             "snapshot_finished_at": float(self._clock()),
             "runtime_instance_ids": runtime_instance_ids,
+            "service_runtime_instance_id": service_runtime_instance_id,
+            "per_stream_runtime_instance_ids": per_stream_runtime_instance_ids,
+            "missing_runtime_instance_id_streams": (
+                missing_runtime_instance_id_streams
+            ),
+            "mismatched_runtime_instance_id_streams": (
+                mismatched_runtime_instance_id_streams
+            ),
+            "service_runtime_identity_missing": service_runtime_identity_missing,
+            "runtime_identity_consistent": (
+                not service_runtime_identity_missing
+                and not missing_runtime_instance_id_streams
+                and not mismatched_runtime_instance_id_streams
+            ),
             "model_runtime": runtime_snapshot,
             "per_stream": per_stream,
         }

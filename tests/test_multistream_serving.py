@@ -461,6 +461,27 @@ class MultiStreamPredictionServiceTest(unittest.TestCase):
         )
         return service, probe
 
+    def _assert_fake_runtime_identity_is_consistent(
+        self,
+        snapshot: dict[str, object],
+    ) -> None:
+        self.assertEqual(
+            snapshot.get("service_runtime_instance_id"),
+            "fake-runtime",
+        )
+        self.assertEqual(
+            snapshot.get("per_stream_runtime_instance_ids"),
+            {"camera_a": "fake-runtime"},
+        )
+        self.assertEqual(snapshot.get("missing_runtime_instance_id_streams"), [])
+        self.assertEqual(
+            snapshot.get("mismatched_runtime_instance_id_streams"),
+            [],
+        )
+        self.assertFalse(snapshot.get("service_runtime_identity_missing"))
+        self.assertIs(snapshot.get("runtime_identity_consistent"), True)
+        self.assertEqual(snapshot["runtime_instance_ids"], ["fake-runtime"])
+
     def test_live_stats_are_labeled_and_expose_per_stream_runtime_identity(
         self,
     ) -> None:
@@ -484,6 +505,109 @@ class MultiStreamPredictionServiceTest(unittest.TestCase):
             stats["per_stream"]["camera_a"]["runtime_instance_id"],
             "fake-runtime",
         )
+        self._assert_fake_runtime_identity_is_consistent(stats)
+
+    def test_snapshot_reports_streams_missing_runtime_identity(self) -> None:
+        class MissingRuntimeIdentityPipeline(FakePipeline):
+            def runtime_stats(self) -> dict[str, int | str]:
+                stats = super().runtime_stats()
+                stats.pop("runtime_instance_id")
+                return stats
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service, _ = self._build_fake_service(
+                Path(tmp),
+                pipeline_type=MissingRuntimeIdentityPipeline,
+            )
+            self.assertIsNotNone(service)
+            if service is None:
+                return
+
+            service.update("camera_a", make_frame("camera_a"))
+            stats = service.runtime_stats()
+
+        self.assertEqual(stats.get("service_runtime_instance_id"), "fake-runtime")
+        self.assertEqual(
+            stats.get("per_stream_runtime_instance_ids"),
+            {"camera_a": ""},
+        )
+        self.assertEqual(
+            stats.get("missing_runtime_instance_id_streams"),
+            ["camera_a"],
+        )
+        self.assertEqual(
+            stats.get("mismatched_runtime_instance_id_streams"),
+            [],
+        )
+        self.assertIs(stats.get("runtime_identity_consistent"), False)
+        self.assertEqual(stats["runtime_instance_ids"], ["fake-runtime"])
+
+    def test_snapshot_reports_streams_with_mismatched_runtime_identity(self) -> None:
+        class MismatchedRuntimeIdentityPipeline(FakePipeline):
+            def runtime_stats(self) -> dict[str, int | str]:
+                return {
+                    **super().runtime_stats(),
+                    "runtime_instance_id": "wrong-runtime",
+                }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service, _ = self._build_fake_service(
+                Path(tmp),
+                pipeline_type=MismatchedRuntimeIdentityPipeline,
+            )
+            self.assertIsNotNone(service)
+            if service is None:
+                return
+
+            service.update("camera_a", make_frame("camera_a"))
+            stats = service.runtime_stats()
+
+        self.assertEqual(stats.get("service_runtime_instance_id"), "fake-runtime")
+        self.assertEqual(
+            stats.get("per_stream_runtime_instance_ids"),
+            {"camera_a": "wrong-runtime"},
+        )
+        self.assertEqual(stats.get("missing_runtime_instance_id_streams"), [])
+        self.assertEqual(
+            stats.get("mismatched_runtime_instance_id_streams"),
+            ["camera_a"],
+        )
+        self.assertIs(stats.get("runtime_identity_consistent"), False)
+        self.assertEqual(
+            stats["runtime_instance_ids"],
+            ["fake-runtime", "wrong-runtime"],
+        )
+
+    def test_snapshot_reports_missing_service_runtime_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service, _ = self._build_fake_service(Path(tmp))
+            self.assertIsNotNone(service)
+            if service is None:
+                return
+            service.update("camera_a", make_frame("camera_a"))
+            original_runtime_snapshot = service.model_runtime.snapshot
+
+            def snapshot_without_runtime_identity() -> dict[str, object]:
+                runtime_snapshot = original_runtime_snapshot()
+                runtime_snapshot.pop("runtime_instance_id")
+                return runtime_snapshot
+
+            service.model_runtime.snapshot = snapshot_without_runtime_identity
+            stats = service.runtime_stats()
+
+        self.assertEqual(stats.get("service_runtime_instance_id"), "")
+        self.assertIs(stats.get("service_runtime_identity_missing"), True)
+        self.assertEqual(
+            stats.get("per_stream_runtime_instance_ids"),
+            {"camera_a": "fake-runtime"},
+        )
+        self.assertEqual(stats.get("missing_runtime_instance_id_streams"), [])
+        self.assertEqual(
+            stats.get("mismatched_runtime_instance_id_streams"),
+            [],
+        )
+        self.assertIs(stats.get("runtime_identity_consistent"), False)
+        self.assertEqual(stats["runtime_instance_ids"], ["fake-runtime"])
 
     def test_quiescent_snapshot_waits_for_admitted_update_and_reports_zero_active(
         self,
@@ -546,6 +670,7 @@ class MultiStreamPredictionServiceTest(unittest.TestCase):
             snapshot["per_stream"]["camera_a"]["service_successful_updates"],
             1,
         )
+        self._assert_fake_runtime_identity_is_consistent(snapshot)
 
     def test_quiescent_snapshot_releases_barrier_when_drain_wait_raises(
         self,
