@@ -215,6 +215,17 @@ def _validate_fault_injection(
     }
 
 
+def _is_expected_fault_observation(
+    observed_exception: str,
+    error_code: str,
+    expected_exception: str,
+) -> bool:
+    return (
+        observed_exception == expected_exception == "FrameOrderError"
+        and error_code == "frame_order"
+    )
+
+
 def _normalize_cycle_lifecycle(
     *,
     baseline: dict[str, Any],
@@ -785,7 +796,6 @@ def run_multistream_stability(
                         )
                     else:
                         retry_succeeded = True
-                        fault_recoveries += 1
                         successful_results.append(
                             (target_stream_id, frame_number, retry_predictions)
                         )
@@ -821,11 +831,16 @@ def run_multistream_stability(
                             peer_reset_counts_before == peer_reset_counts_after
                         ),
                     }
+                    expected_fault_observed = _is_expected_fault_observation(
+                        str(event["observed_exception"]),
+                        str(event["error_code"]),
+                        str(event["expected_exception"]),
+                    )
+                    if expected_fault_observed and retry_succeeded:
+                        fault_recoveries += 1
                     event["isolated"] = all(
                         (
-                            event["observed_exception"]
-                            == event["expected_exception"],
-                            event["error_code"] == "frame_order",
+                            expected_fault_observed,
                             event["history_established"],
                             event["target_retry_succeeded"],
                             event["peer_streams_succeeded"],

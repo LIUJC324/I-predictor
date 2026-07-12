@@ -527,6 +527,46 @@ class FaultConfigurationAndLifecycleTest(unittest.TestCase):
                 required=True,
             )
 
+    def test_fault_recovery_requires_the_expected_frame_order_observation(self) -> None:
+        is_expected = getattr(
+            self.module,
+            "_is_expected_fault_observation",
+            None,
+        )
+        self.assertIsNotNone(
+            is_expected,
+            "_is_expected_fault_observation is missing",
+        )
+        if is_expected is None:
+            return
+
+        self.assertTrue(
+            is_expected(
+                "FrameOrderError",
+                "frame_order",
+                "FrameOrderError",
+            )
+        )
+        for observed_exception, error_code, expected_exception in (
+            ("NoException", "", "FrameOrderError"),
+            ("OtherError", "frame_order", "FrameOrderError"),
+            ("FrameOrderError", "other", "FrameOrderError"),
+            ("FrameOrderError", "frame_order", "OtherError"),
+            ("", "", ""),
+        ):
+            with self.subTest(
+                observed_exception=observed_exception,
+                error_code=error_code,
+                expected_exception=expected_exception,
+            ):
+                self.assertFalse(
+                    is_expected(
+                        observed_exception,
+                        error_code,
+                        expected_exception,
+                    )
+                )
+
     def test_cycle_lifecycle_only_subtracts_expected_transitions(self) -> None:
         normalize = getattr(self.module, "_normalize_cycle_lifecycle", None)
         self.assertIsNotNone(normalize, "_normalize_cycle_lifecycle is missing")
