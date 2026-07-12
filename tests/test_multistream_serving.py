@@ -202,6 +202,58 @@ class BlockingFakePipeline(FakePipeline):
         super().reset()
 
 
+class BlockingRuntimeStatsPipeline(FakePipeline):
+    def __init__(
+        self,
+        config: PredictionPipelineConfig,
+        *,
+        model_runtime: FakeModelRuntime,
+        probe: PipelineConcurrencyProbe,
+        stats_started: threading.Event,
+        release_stats: threading.Event,
+        stats_returned: threading.Event,
+        mutation_during_collection: threading.Event | None = None,
+        **kwargs: object,
+    ) -> None:
+        super().__init__(
+            config,
+            model_runtime=model_runtime,
+            probe=probe,
+            **kwargs,
+        )
+        self.stats_started = stats_started
+        self.release_stats = release_stats
+        self.stats_returned = stats_returned
+        self.mutation_during_collection = mutation_during_collection
+        self.block_runtime_stats = False
+        self.stats_calls = 0
+
+    def update(self, frame: FrameDetections) -> list[str]:
+        self._record_mutation_during_collection()
+        return super().update(frame)
+
+    def reset(self) -> None:
+        self._record_mutation_during_collection()
+        super().reset()
+
+    def runtime_stats(self) -> dict[str, int | str]:
+        self.stats_calls += 1
+        if self.block_runtime_stats:
+            self.stats_started.set()
+            if not self.release_stats.wait(2.0):
+                raise TimeoutError("runtime stats collection was not released")
+            self.stats_returned.set()
+        return super().runtime_stats()
+
+    def _record_mutation_during_collection(self) -> None:
+        if (
+            self.mutation_during_collection is not None
+            and self.stats_started.is_set()
+            and not self.stats_returned.is_set()
+        ):
+            self.mutation_during_collection.set()
+
+
 class SecondCallerFirstLock:
     """Test lock that deterministically lets its second waiter enter first."""
 
@@ -405,6 +457,383 @@ class MultiStreamPredictionServiceTest(unittest.TestCase):
             clock=clock,
         )
         return service, probe
+
+    def test_live_stats_are_labeled_and_expose_per_stream_runtime_identity(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service, _ = self._build_fake_service(Path(tmp))
+            self.assertIsNotNone(service)
+            if service is None:
+                return
+
+            service.update("camera_a", make_frame("camera_a"))
+            stats = service.runtime_stats()
+
+        self.assertIn("snapshot_mode", stats)
+        self.assertEqual(stats["snapshot_mode"], "live")
+        self.assertLessEqual(
+            stats["snapshot_started_at"],
+            stats["snapshot_finished_at"],
+        )
+        self.assertEqual(stats["runtime_instance_ids"], ["fake-runtime"])
+        self.assertEqual(
+            stats["per_stream"]["camera_a"]["runtime_instance_id"],
+            "fake-runtime",
+        )
+
+    def test_quiescent_snapshot_waits_for_admitted_update_and_reports_zero_active(
+        self,
+    ) -> None:
+        update_started = threading.Event()
+        release_update = threading.Event()
+        with tempfile.TemporaryDirectory() as tmp:
+            service, _ = self._build_fake_service(
+                Path(tmp),
+                update_started=update_started,
+                release_update=release_update,
+            )
+            self.assertIsNotNone(service)
+            if service is None:
+                return
+
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                update_future = executor.submit(
+                    service.update,
+                    "camera_a",
+                    make_frame("camera_a"),
+                )
+                try:
+                    self.assertTrue(update_started.wait(1.0))
+                    snapshot_method = getattr(service, "snapshot_quiescent", None)
+                    self.assertIsNotNone(snapshot_method)
+                    if snapshot_method is None:
+                        return
+                    snapshot_future = executor.submit(snapshot_method)
+                    with service._condition:
+                        self.assertTrue(
+                            service._condition.wait_for(
+                                lambda: service._quiescing,
+                                timeout=1.0,
+                            )
+                        )
+                    self.assertFalse(snapshot_future.done())
+
+                    release_update.set()
+                    self.assertEqual(
+                        update_future.result(timeout=2.0),
+                        ["camera_a_session"],
+                    )
+                    snapshot = snapshot_future.result(timeout=2.0)
+                finally:
+                    release_update.set()
+
+        self.assertEqual(snapshot["snapshot_mode"], "quiescent")
+        self.assertEqual(snapshot["active_operations"], 0)
+        self.assertLessEqual(
+            snapshot["snapshot_started_at"],
+            snapshot["snapshot_finished_at"],
+        )
+        self.assertEqual(snapshot["runtime_instance_ids"], ["fake-runtime"])
+        self.assertEqual(
+            snapshot["per_stream"]["camera_a"]["runtime_instance_id"],
+            "fake-runtime",
+        )
+        self.assertEqual(
+            snapshot["per_stream"]["camera_a"]["service_successful_updates"],
+            1,
+        )
+
+    def test_quiescent_snapshot_releases_barrier_when_drain_wait_raises(
+        self,
+    ) -> None:
+        update_started = threading.Event()
+        release_update = threading.Event()
+        wait_failure_injected = threading.Event()
+        with tempfile.TemporaryDirectory() as tmp:
+            service, _ = self._build_fake_service(
+                Path(tmp),
+                update_started=update_started,
+                release_update=release_update,
+            )
+            self.assertIsNotNone(service)
+            if service is None:
+                return
+            snapshot_method = getattr(service, "snapshot_quiescent", None)
+            self.assertIsNotNone(snapshot_method)
+            if snapshot_method is None:
+                return
+
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                update_future = executor.submit(
+                    service.update,
+                    "camera_a",
+                    make_frame("camera_a"),
+                )
+                self.assertTrue(update_started.wait(1.0))
+                original_condition_wait = service._condition.wait
+
+                def failing_condition_wait(timeout: float | None = None) -> bool:
+                    if (
+                        service._quiescing
+                        and service._active_operations > 0
+                        and not wait_failure_injected.is_set()
+                    ):
+                        wait_failure_injected.set()
+                        raise RuntimeError("injected drain wait failure")
+                    return original_condition_wait(timeout)
+
+                service._condition.wait = failing_condition_wait
+                try:
+                    with self.assertRaisesRegex(
+                        RuntimeError,
+                        "injected drain wait failure",
+                    ):
+                        snapshot_method()
+                    self.assertTrue(wait_failure_injected.is_set())
+                    with service._condition:
+                        self.assertFalse(service._quiescing)
+                finally:
+                    service._condition.wait = original_condition_wait
+                    release_update.set()
+                self.assertEqual(
+                    update_future.result(timeout=2.0),
+                    ["camera_a_session"],
+                )
+
+    def test_quiescent_snapshot_blocks_new_admission_until_collection_finishes(
+        self,
+    ) -> None:
+        stats_started = threading.Event()
+        release_stats = threading.Event()
+        stats_returned = threading.Event()
+        mutation_during_collection = threading.Event()
+        admission_attempted = [threading.Event(), threading.Event()]
+        admission_guard = threading.Lock()
+        admission_count = 0
+        pipelines: list[FakePipeline] = []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service, _ = self._build_fake_service(
+                Path(tmp),
+                pipeline_registry=pipelines,
+                pipeline_type=BlockingRuntimeStatsPipeline,
+                pipeline_kwargs={
+                    "stats_started": stats_started,
+                    "release_stats": release_stats,
+                    "stats_returned": stats_returned,
+                    "mutation_during_collection": mutation_during_collection,
+                },
+            )
+            self.assertIsNotNone(service)
+            if service is None:
+                return
+            service.update("camera_a", make_frame("camera_a", 0))
+            pipeline = pipelines[0]
+            self.assertIsInstance(pipeline, BlockingRuntimeStatsPipeline)
+            pipeline.block_runtime_stats = True
+
+            snapshot_method = getattr(service, "snapshot_quiescent", None)
+            self.assertIsNotNone(snapshot_method)
+            if snapshot_method is None:
+                return
+            original_begin_operation = service._begin_operation_locked
+
+            def observed_begin_operation() -> None:
+                nonlocal admission_count
+                with admission_guard:
+                    attempt = admission_count
+                    admission_count += 1
+                admission_attempted[attempt].set()
+                original_begin_operation()
+
+            service._begin_operation_locked = observed_begin_operation
+
+            with ThreadPoolExecutor(max_workers=3) as executor:
+                snapshot_future = executor.submit(snapshot_method)
+                try:
+                    self.assertTrue(stats_started.wait(1.0))
+                    update_future = executor.submit(
+                        service.update,
+                        "camera_a",
+                        make_frame("camera_a", 1),
+                    )
+                    reset_future = executor.submit(service.reset_stream, "camera_a")
+                    for attempted in admission_attempted:
+                        self.assertTrue(attempted.wait(1.0))
+
+                    with service._condition:
+                        self.assertEqual(service._active_operations, 0)
+                    self.assertFalse(update_future.done())
+                    self.assertFalse(reset_future.done())
+                    self.assertFalse(stats_returned.is_set())
+                    self.assertFalse(mutation_during_collection.is_set())
+
+                    release_stats.set()
+                    snapshot = snapshot_future.result(timeout=2.0)
+                    self.assertEqual(
+                        update_future.result(timeout=2.0),
+                        ["camera_a_session"],
+                    )
+                    self.assertTrue(reset_future.result(timeout=2.0))
+                finally:
+                    release_stats.set()
+
+        self.assertEqual(snapshot["snapshot_mode"], "quiescent")
+        self.assertEqual(snapshot["active_operations"], 0)
+        self.assertEqual(
+            snapshot["per_stream"]["camera_a"]["service_successful_updates"],
+            1,
+        )
+        self.assertTrue(stats_returned.is_set())
+        self.assertFalse(mutation_during_collection.is_set())
+
+    def test_close_and_quiescent_snapshot_do_not_deadlock(self) -> None:
+        stats_started = threading.Event()
+        release_stats = threading.Event()
+        stats_returned = threading.Event()
+        admission_attempted = threading.Event()
+        pipelines: list[FakePipeline] = []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service, _ = self._build_fake_service(
+                Path(tmp),
+                pipeline_registry=pipelines,
+                pipeline_type=BlockingRuntimeStatsPipeline,
+                pipeline_kwargs={
+                    "stats_started": stats_started,
+                    "release_stats": release_stats,
+                    "stats_returned": stats_returned,
+                },
+            )
+            self.assertIsNotNone(service)
+            if service is None:
+                return
+            service.update("camera_a", make_frame("camera_a", 0))
+            pipeline = pipelines[0]
+            self.assertIsInstance(pipeline, BlockingRuntimeStatsPipeline)
+            pipeline.block_runtime_stats = True
+
+            snapshot_method = getattr(service, "snapshot_quiescent", None)
+            self.assertIsNotNone(snapshot_method)
+            if snapshot_method is None:
+                return
+            original_begin_operation = service._begin_operation_locked
+
+            def observed_begin_operation() -> None:
+                admission_attempted.set()
+                original_begin_operation()
+
+            service._begin_operation_locked = observed_begin_operation
+
+            with ThreadPoolExecutor(max_workers=3) as executor:
+                snapshot_future = executor.submit(snapshot_method)
+                try:
+                    self.assertTrue(stats_started.wait(1.0))
+                    waiting_update = executor.submit(
+                        service.update,
+                        "camera_b",
+                        make_frame("camera_b", 0),
+                    )
+                    self.assertTrue(admission_attempted.wait(1.0))
+                    close_future = executor.submit(service.close)
+                    with service._condition:
+                        self.assertTrue(
+                            service._condition.wait_for(
+                                lambda: service._state == "closing",
+                                timeout=1.0,
+                            )
+                        )
+
+                    with self.assertRaises(serving_api.MultiStreamServiceClosedError):
+                        waiting_update.result(timeout=1.0)
+                    with self.assertRaises(serving_api.MultiStreamServiceClosedError):
+                        snapshot_method()
+                    self.assertFalse(snapshot_future.done())
+                    self.assertFalse(close_future.done())
+                    self.assertEqual(pipeline.reset_count, 0)
+
+                    release_stats.set()
+                    snapshot = snapshot_future.result(timeout=2.0)
+                    self.assertIsNone(close_future.result(timeout=2.0))
+                finally:
+                    release_stats.set()
+
+            self.assertEqual(snapshot["snapshot_mode"], "quiescent")
+            self.assertEqual(snapshot["active_operations"], 0)
+            self.assertEqual(pipeline.reset_count, 1)
+            self.assertEqual(service.runtime_stats()["service_state"], "closed")
+            with self.assertRaises(serving_api.MultiStreamServiceClosedError):
+                snapshot_method()
+
+    def test_concurrent_quiescent_snapshots_are_serialized_and_release_barrier(
+        self,
+    ) -> None:
+        stats_started = threading.Event()
+        release_stats = threading.Event()
+        stats_returned = threading.Event()
+        second_snapshot_called = threading.Event()
+        second_snapshot_waiting = threading.Event()
+        pipelines: list[FakePipeline] = []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service, _ = self._build_fake_service(
+                Path(tmp),
+                pipeline_registry=pipelines,
+                pipeline_type=BlockingRuntimeStatsPipeline,
+                pipeline_kwargs={
+                    "stats_started": stats_started,
+                    "release_stats": release_stats,
+                    "stats_returned": stats_returned,
+                },
+            )
+            self.assertIsNotNone(service)
+            if service is None:
+                return
+            service.update("camera_a", make_frame("camera_a", 0))
+            pipeline = pipelines[0]
+            self.assertIsInstance(pipeline, BlockingRuntimeStatsPipeline)
+            pipeline.block_runtime_stats = True
+
+            snapshot_method = getattr(service, "snapshot_quiescent", None)
+            self.assertIsNotNone(snapshot_method)
+            if snapshot_method is None:
+                return
+
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                first_snapshot = executor.submit(snapshot_method)
+                try:
+                    self.assertTrue(stats_started.wait(1.0))
+                    original_condition_wait = service._condition.wait
+
+                    def observed_condition_wait(timeout=None):
+                        if service._quiescing:
+                            second_snapshot_waiting.set()
+                        return original_condition_wait(timeout)
+
+                    service._condition.wait = observed_condition_wait
+
+                    def take_second_snapshot():
+                        second_snapshot_called.set()
+                        return snapshot_method()
+
+                    second_snapshot = executor.submit(take_second_snapshot)
+                    self.assertTrue(second_snapshot_called.wait(1.0))
+                    self.assertTrue(second_snapshot_waiting.wait(1.0))
+                    self.assertEqual(pipeline.stats_calls, 1)
+
+                    release_stats.set()
+                    first = first_snapshot.result(timeout=2.0)
+                    second = second_snapshot.result(timeout=2.0)
+                finally:
+                    release_stats.set()
+
+            with service._condition:
+                self.assertFalse(service._quiescing)
+
+        self.assertEqual(first["snapshot_mode"], "quiescent")
+        self.assertEqual(second["snapshot_mode"], "quiescent")
+        self.assertEqual(pipeline.stats_calls, 2)
 
     def test_close_waits_for_two_admitted_same_stream_updates_and_no_update_runs_after_return(
         self,

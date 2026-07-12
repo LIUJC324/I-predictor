@@ -352,6 +352,7 @@ class MultiStreamPredictionService:
                 self._condition.wait_for(lambda: self._state == "closed")
                 return
             self._state = "closing"
+            self._condition.notify_all()
             self._condition.wait_for(lambda: not self._quiescing)
             if self._active_operations > 0:
                 self._close_wait_count += 1
@@ -376,47 +377,99 @@ class MultiStreamPredictionService:
                 f"{len(reset_errors)} pipeline reset(s) failed during close"
             ) from reset_errors[0]
 
+    def snapshot_quiescent(self) -> dict[str, Any]:
+        started_at = float(self._clock())
+        with self._condition:
+            self._condition.wait_for(
+                lambda: not self._quiescing or self._state != "open"
+            )
+            if self._state != "open":
+                raise MultiStreamServiceClosedError(
+                    f"multi-stream service is {self._state}"
+                )
+            self._quiescing = True
+        try:
+            with self._condition:
+                self._condition.wait_for(lambda: self._active_operations == 0)
+            return self._collect_snapshot(
+                mode="quiescent",
+                started_at=started_at,
+            )
+        finally:
+            with self._condition:
+                self._quiescing = False
+                self._condition.notify_all()
+
     def runtime_stats(self) -> dict[str, Any]:
+        return self._collect_snapshot(
+            mode="live",
+            started_at=float(self._clock()),
+        )
+
+    def _collect_snapshot(
+        self,
+        *,
+        mode: str,
+        started_at: float,
+    ) -> dict[str, Any]:
         with self._lock:
             slots = list(self._slots.items())
-            snapshot = {
-                "closed": self._state == "closed",
-                "service_state": self._state,
-                "active_operations": self._active_operations,
-                "close_wait_count": self._close_wait_count,
-                "active_streams": len(slots),
-                "stream_ids": sorted(self._slots),
-                "max_streams": self.config.max_streams,
-                "idle_timeout_seconds": self.config.idle_timeout_seconds,
-                "updates_received": self._updates_received,
-                "successful_updates": self._successful_updates,
-                "failed_updates": self._failed_updates,
-                "predictions_emitted": self._predictions_emitted,
-                "streams_created": self._streams_created,
-                "streams_evicted": self._streams_evicted,
-                "streams_removed": self._streams_removed,
-                "failed_stream_initializations": self._failed_stream_initializations,
-                "capacity_rejections": self._capacity_rejections,
-                "max_active_streams": self._max_active_streams,
-            }
+            snapshot = self._service_snapshot_locked(slots)
         per_stream: dict[str, Any] = {}
         for stream_id, slot in slots:
             with slot.lock:
                 pipeline_stats = dict(slot.pipeline.runtime_stats())
-            per_stream[stream_id] = {
-                **pipeline_stats,
-                "created_at": slot.created_at,
-                "last_activity": slot.last_activity,
-                "in_flight": slot.in_flight,
-                "service_updates_received": slot.updates_received,
-                "service_successful_updates": slot.successful_updates,
-                "service_failed_updates": slot.failed_updates,
-                "service_predictions_emitted": slot.predictions_emitted,
+                per_stream[stream_id] = {
+                    **pipeline_stats,
+                    "created_at": slot.created_at,
+                    "last_activity": slot.last_activity,
+                    "in_flight": slot.in_flight,
+                    "service_updates_received": slot.updates_received,
+                    "service_successful_updates": slot.successful_updates,
+                    "service_failed_updates": slot.failed_updates,
+                    "service_predictions_emitted": slot.predictions_emitted,
+                }
+        runtime_snapshot = self.model_runtime.snapshot()
+        runtime_instance_ids = sorted(
+            {
+                str(stream_stats["runtime_instance_id"])
+                for stream_stats in per_stream.values()
+                if stream_stats.get("runtime_instance_id")
             }
+        )
         return {
             **snapshot,
-            "model_runtime": self.model_runtime.snapshot(),
+            "snapshot_mode": mode,
+            "snapshot_started_at": started_at,
+            "snapshot_finished_at": float(self._clock()),
+            "runtime_instance_ids": runtime_instance_ids,
+            "model_runtime": runtime_snapshot,
             "per_stream": per_stream,
+        }
+
+    def _service_snapshot_locked(
+        self,
+        slots: list[tuple[str, _StreamSlot]],
+    ) -> dict[str, Any]:
+        return {
+            "closed": self._state == "closed",
+            "service_state": self._state,
+            "active_operations": self._active_operations,
+            "close_wait_count": self._close_wait_count,
+            "active_streams": len(slots),
+            "stream_ids": sorted(stream_id for stream_id, _ in slots),
+            "max_streams": self.config.max_streams,
+            "idle_timeout_seconds": self.config.idle_timeout_seconds,
+            "updates_received": self._updates_received,
+            "successful_updates": self._successful_updates,
+            "failed_updates": self._failed_updates,
+            "predictions_emitted": self._predictions_emitted,
+            "streams_created": self._streams_created,
+            "streams_evicted": self._streams_evicted,
+            "streams_removed": self._streams_removed,
+            "failed_stream_initializations": self._failed_stream_initializations,
+            "capacity_rejections": self._capacity_rejections,
+            "max_active_streams": self._max_active_streams,
         }
 
     def _evict_idle_locked(self, now: float) -> list[tuple[str, _StreamSlot]]:
@@ -437,6 +490,8 @@ class MultiStreamPredictionService:
         return evicted
 
     def _begin_operation_locked(self) -> None:
+        while self._quiescing and self._state == "open":
+            self._condition.wait()
         if self._state != "open":
             raise MultiStreamServiceClosedError(
                 f"multi-stream service is {self._state}"
