@@ -423,9 +423,18 @@ class MultiStreamPredictionServiceTest(unittest.TestCase):
             service.update("camera_b", make_frame("camera_b"))
             stats = service.runtime_stats()
 
+        service_runtime_id = stats["model_runtime"]["runtime_instance_id"]
+        camera_a_runtime_id = stats["per_stream"]["camera_a"]["runtime_instance_id"]
+        camera_b_runtime_id = stats["per_stream"]["camera_b"]["runtime_instance_id"]
         self.assertEqual(stats["active_streams"], 2)
         self.assertEqual(stats["model_runtime"]["model_load_count"], 1)
         self.assertEqual(stats["successful_updates"], 2)
+        self.assertEqual(camera_a_runtime_id, service_runtime_id)
+        self.assertEqual(camera_b_runtime_id, service_runtime_id)
+        self.assertEqual(
+            len({service_runtime_id, camera_a_runtime_id, camera_b_runtime_id}),
+            1,
+        )
 
     def test_predictions_include_stream_id_to_disambiguate_local_track_ids(self) -> None:
         service_type = serving_api.MultiStreamPredictionService
