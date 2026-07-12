@@ -58,6 +58,7 @@ def make_pipeline(
         session_transition_policy=session_transition_policy,
         frame_order_policy=frame_order_policy,
     )
+    pipeline.model_runtime = SimpleNamespace(runtime_instance_id="pipeline-lifecycle-test-runtime")
     pipeline.torch = SimpleNamespace(no_grad=contextlib.nullcontext)
     return pipeline
 
