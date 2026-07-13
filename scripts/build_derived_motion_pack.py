@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import uuid
 from collections import Counter
@@ -205,6 +206,22 @@ def _looks_unc(value: str | Path) -> bool:
     return raw.startswith(("\\\\", "//", "\\\\?\\", "\\\\.\\"))
 
 
+def _is_link_or_reparse(info: os.stat_result) -> bool:
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0))
+
+
+def _require_plain_directory(path: Path, *, label: str) -> os.stat_result:
+    try:
+        info = os.stat(path, follow_symlinks=False)
+    except OSError as exc:
+        raise FileNotFoundError(f"{label} is missing or unresolvable: {path}") from exc
+    if _is_link_or_reparse(info):
+        raise ValueError(f"{label} must not be a link or reparse point: {path}")
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError(f"{label} must be a plain directory: {path}")
+    return info
+
+
 def _paths_overlap(left: Path, right: Path) -> bool:
     return left == right or left in right.parents or right in left.parents
 
@@ -231,6 +248,50 @@ def _logical_object_path(*parts: object) -> str:
     if path.is_absolute() or ".." in path.parts:
         raise ValueError(f"logical object path must be pack-relative: {path}")
     return path.as_posix()
+
+
+_ALLOWED_FORMAL_USAGES = frozenset({"train", "val", "test", "qualitative_only"})
+
+
+def _validate_formal_source_clip_metadata(clips: Sequence[Dict[str, Any]]) -> None:
+    seen_sessions: set[str] = set()
+    for index, clip in enumerate(clips):
+        if type(clip) is not dict:
+            raise TypeError(f"source clip {index} must be a mapping")
+
+        identities: list[tuple[str, str]] = []
+        for key in ("id", "session_id"):
+            if key not in clip:
+                continue
+            value = clip[key]
+            if type(value) is not str or not value.strip() or value != value.strip():
+                raise ValueError(f"source clip {index} {key}/session identity must be a non-empty string")
+            identities.append((key, _portable_component(value, label=f"source clip {index} {key}")))
+        if not identities:
+            raise ValueError(f"source clip {index} is missing id/session_id")
+        session_id = identities[0][1]
+        if any(value != session_id for _, value in identities[1:]):
+            raise ValueError(f"source clip {index} id/session_id mismatch")
+        if session_id in seen_sessions:
+            raise ValueError(f"duplicate source session_id: {session_id}")
+        seen_sessions.add(session_id)
+
+        usage = clip.get("usage")
+        if type(usage) is not str or usage not in _ALLOWED_FORMAL_USAGES:
+            raise ValueError(
+                f"source clip {session_id} usage must be exactly one of "
+                f"{sorted(_ALLOWED_FORMAL_USAGES)}"
+            )
+
+        scene_tags = clip.get("scene_tags")
+        if type(scene_tags) is not list:
+            raise TypeError(f"source clip {session_id} scene_tags must be a list")
+        for tag_index, tag in enumerate(scene_tags):
+            if type(tag) is not str or not tag.strip():
+                raise ValueError(
+                    f"source clip {session_id} scene_tags[{tag_index}] "
+                    "must be a non-empty string"
+                )
 
 
 def _validate_portable_payload(
@@ -323,10 +384,29 @@ def _frame_sort_key(row: Mapping[str, Any]) -> tuple[object, ...]:
 
 
 def _sample_sort_key(row: Mapping[str, Any]) -> tuple[object, ...]:
+    session_id = row.get("session_id")
+    sample_id = row.get("sample_id")
+    track_id = row.get("track_id")
+    history = row.get("history")
+    if type(session_id) is not str or not session_id:
+        raise ValueError("sample session_id must be a non-empty string")
+    if type(sample_id) is not str or not sample_id:
+        raise ValueError("sample sample_id must be a non-empty string")
+    if type(track_id) is not int:
+        raise TypeError("sample track_id must be an exact integer")
+    if type(history) is not list or not history:
+        raise ValueError("sample history must be a non-empty list")
+    last_history = history[-1]
+    if type(last_history) is not dict:
+        raise TypeError("sample history[-1] must be an object")
+    frame_index = last_history.get("frame_index")
+    if type(frame_index) is not int:
+        raise TypeError("sample history[-1].frame_index must be an exact integer")
     return (
-        str(row.get("session_id", "")),
-        str(row.get("sample_id", "")),
-        int(row.get("track_id", -1)),
+        session_id,
+        frame_index,
+        track_id,
+        sample_id,
         _canonical_json_bytes(dict(row)).rstrip(b"\n"),
     )
 
@@ -474,6 +554,8 @@ def _formal_preflight(
     unresolved_target = Path(target_raw)
     unresolved_target = unresolved_target if unresolved_target.is_absolute() else PROJECT_ROOT / unresolved_target
     target_exists = os.path.lexists(unresolved_target)
+    if target_exists:
+        _require_plain_directory(unresolved_target, label="canonical target")
     canonical_target = _resolve_formal_path(
         target_raw,
         label="canonical target",
@@ -570,19 +652,40 @@ def _assert_input_snapshot(snapshot: object) -> None:
             raise RuntimeError(f"source input changed before publication: {path}")
 
 
-def _create_owned_staging(canonical_target: Path) -> tuple[Path, str]:
+DirectoryIdentity = tuple[int, int]
+
+
+def _directory_identity(path: Path) -> DirectoryIdentity:
+    info = _require_plain_directory(path, label="staging path")
+    return int(info.st_dev), int(info.st_ino)
+
+
+def _same_directory_identity(path: Path, expected: DirectoryIdentity) -> bool:
+    try:
+        return _directory_identity(path) == expected
+    except (FileNotFoundError, OSError, ValueError):
+        return False
+
+
+def _create_owned_staging(canonical_target: Path) -> tuple[Path, str, DirectoryIdentity]:
     nonce = uuid.uuid4().hex
     staging = canonical_target.parent / f".{canonical_target.name}.staging-{nonce}"
     staging.mkdir(exist_ok=False)
+    identity = _directory_identity(staging)
     try:
         _write_canonical_json(
             staging / ".idsafe-staging-owner.json",
             {"nonce": nonce},
         )
     except Exception:
-        shutil.rmtree(staging)
+        _cleanup_owned_staging(
+            staging,
+            nonce,
+            identity,
+            require_marker=False,
+        )
         raise
-    return staging, nonce
+    return staging, nonce, identity
 
 
 def _staging_marker_matches(staging: Path, nonce: str) -> bool:
@@ -599,13 +702,17 @@ def _staging_marker_matches(staging: Path, nonce: str) -> bool:
 def _cleanup_owned_staging(
     staging: Path,
     nonce: str,
+    identity: DirectoryIdentity,
     *,
-    marker_was_verified_and_removed: bool = False,
+    require_marker: bool,
 ) -> None:
-    if not staging.exists():
+    if not _same_directory_identity(staging, identity):
         return
-    if marker_was_verified_and_removed or _staging_marker_matches(staging, nonce):
-        shutil.rmtree(staging)
+    if require_marker and not _staging_marker_matches(staging, nonce):
+        return
+    if not _same_directory_identity(staging, identity):
+        return
+    shutil.rmtree(staging)
 
 
 def _build_samples_for_formal_clip(
@@ -716,6 +823,46 @@ def _object_record(
     }
 
 
+def _logical_input_record(path: Path, *, schema: str) -> dict[str, Any]:
+    resolved = path.resolve(strict=True)
+    try:
+        relative = resolved.relative_to(PROJECT_ROOT)
+    except ValueError:
+        logical_path = _portable_component(resolved.name, label="external input basename")
+    else:
+        logical_path = PurePosixPath(*relative.parts).as_posix()
+    return _object_record(
+        logical_path,
+        resolved,
+        1,
+        schema=schema,
+    )
+
+
+def _verify_logical_input_record(
+    record: object,
+    *,
+    path: Path,
+    schema: str,
+    label: str,
+) -> dict[str, Any]:
+    actual = _require_exact_keys(
+        record,
+        {"logical_path", "row_count", "schema", "sha256", "size_bytes"},
+        label=label,
+    )
+    expected = _logical_input_record(path, schema=schema)
+    for integer_key in ("row_count", "size_bytes"):
+        if type(actual[integer_key]) is not int:
+            raise ValueError(f"{label}.{integer_key} must be an exact integer")
+    for string_key in ("logical_path", "schema", "sha256"):
+        if type(actual[string_key]) is not str:
+            raise ValueError(f"{label}.{string_key} must be a string")
+    if actual != expected:
+        raise ValueError(f"{label} does not match the current logical input")
+    return actual
+
+
 def _build_formal_clip_v2(
     *,
     clip: Dict[str, Any],
@@ -765,7 +912,7 @@ def _build_formal_clip_v2(
         sample_count,
         schema="motion_prediction_samples_jsonl_v1",
     )
-    usage = str(clip.get("usage", "train"))
+    usage = clip["usage"]
     object_lineage = {
         "frames": dict(frames_record),
         "motion_samples": dict(samples_record),
@@ -798,7 +945,7 @@ def _build_formal_clip_v2(
         "id": session_id,
         "session_id": session_id,
         "usage": usage,
-        "scene_tags": sorted(str(tag) for tag in clip.get("scene_tags", [])),
+        "scene_tags": sorted(clip["scene_tags"]),
         "source_frames": _object_record(
             frames_logical,
             source_frames,
@@ -835,6 +982,7 @@ def _build_formal_manifest_v2(
     tracker_contract: Dict[str, object],
     input_snapshot: Mapping[Path, str],
     staging: Path,
+    staging_nonce: str,
     include_qualitative: bool,
 ) -> dict[str, Any]:
     built_clips: list[dict[str, Any]] = []
@@ -865,12 +1013,18 @@ def _build_formal_manifest_v2(
         "schema_version": 2,
         "logical_root": context["logical_root"],
         "name": str(derived_pack.get("name") or context["logical_root"]),
-        "recipe_sha256": input_snapshot[config_path],
+        "recipe": _logical_input_record(
+            config_path,
+            schema="derived_pack_recipe_yaml_v1",
+        ),
         "tracker_type": "byte_track",
         "tracker_contract": dict(tracker_contract),
         "source_pack": {
             "name": str(source_pack.get("name", source_config_path.stem)),
-            "config_sha256": input_snapshot[source_config_path],
+            "config": _logical_input_record(
+                source_config_path,
+                schema="source_pack_config_yaml_v1",
+            ),
         },
         "include_qualitative": bool(include_qualitative),
         "usage_counts": dict(sorted(usage_counts.items())),
@@ -891,6 +1045,7 @@ def _build_formal_manifest_v2(
     envelope = {
         "schema_version": 1,
         "logical_root": context["logical_root"],
+        "staging_ownership": {"nonce": staging_nonce},
         "manifest": {
             "logical_path": _logical_object_path("manifest.json"),
             "row_count": 1,
@@ -931,6 +1086,36 @@ def _safe_pack_file(root: Path, logical_path: str) -> Path:
     if root != resolved and root not in resolved.parents:
         raise ValueError(f"pack object escapes canonical target: {logical_path}")
     return candidate
+
+
+def _scan_pack_tree_without_following_links(root: Path) -> tuple[set[str], set[str]]:
+    _require_plain_directory(root, label="canonical pack root")
+    files: set[str] = set()
+    directories: set[str] = set()
+
+    def scan(current: Path, relative: PurePosixPath) -> None:
+        try:
+            entries = list(os.scandir(current))
+        except OSError as exc:
+            raise ValueError(f"cannot audit canonical pack tree at {current}: {exc}") from exc
+        for entry in entries:
+            logical = (relative / entry.name).as_posix()
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError as exc:
+                raise ValueError(f"unresolvable entry in canonical pack tree: {logical}") from exc
+            if _is_link_or_reparse(info):
+                raise ValueError(f"link or reparse entry in canonical pack tree: {logical}")
+            if stat.S_ISDIR(info.st_mode):
+                directories.add(logical)
+                scan(Path(entry.path), relative / entry.name)
+            elif stat.S_ISREG(info.st_mode):
+                files.add(logical)
+            else:
+                raise ValueError(f"non-regular entry in canonical pack tree: {logical}")
+
+    scan(root, PurePosixPath())
+    return files, directories
 
 
 def _verify_object_record(
@@ -1005,7 +1190,7 @@ def _verify_formal_pack_v2(
             "schema_version",
             "logical_root",
             "name",
-            "recipe_sha256",
+            "recipe",
             "tracker_type",
             "tracker_contract",
             "source_pack",
@@ -1022,8 +1207,12 @@ def _verify_formal_pack_v2(
         raise ValueError("manifest logical_root mismatch")
     if manifest["name"] != str(derived_pack.get("name") or context["logical_root"]):
         raise ValueError("manifest pack name mismatch")
-    if manifest["recipe_sha256"] != _sha256(config_path):
-        raise ValueError("formal recipe SHA-256 mismatch")
+    _verify_logical_input_record(
+        manifest["recipe"],
+        path=config_path,
+        schema="derived_pack_recipe_yaml_v1",
+        label="recipe",
+    )
     if manifest["tracker_type"] != "byte_track":
         raise ValueError("manifest tracker_type mismatch")
     _validate_tracker_contract(tracker_contract, manifest["tracker_contract"])
@@ -1031,19 +1220,25 @@ def _verify_formal_pack_v2(
         raise ValueError("manifest include_qualitative mismatch")
     source_record = _require_exact_keys(
         manifest["source_pack"],
-        {"name", "config_sha256"},
+        {"name", "config"},
         label="source_pack",
     )
     if source_record["name"] != str(source_pack.get("name", source_config_path.stem)):
         raise ValueError("source pack name mismatch")
-    if source_record["config_sha256"] != _sha256(source_config_path):
-        raise ValueError("source pack config SHA-256 mismatch")
+    _verify_logical_input_record(
+        source_record["config"],
+        path=source_config_path,
+        schema="source_pack_config_yaml_v1",
+        label="source_pack.config",
+    )
     envelope = _require_exact_keys(
         envelope,
-        {"schema_version", "logical_root", "manifest"},
+        {"schema_version", "logical_root", "manifest", "staging_ownership"},
         label="build_envelope",
     )
-    if envelope["schema_version"] != 1 or envelope["logical_root"] != context["logical_root"]:
+    if type(envelope["schema_version"]) is not int or envelope["schema_version"] != 1:
+        raise ValueError("build envelope schema_version must be integer 1")
+    if envelope["logical_root"] != context["logical_root"]:
         raise ValueError("build envelope identity mismatch")
     envelope_manifest = _require_exact_keys(
         envelope["manifest"],
@@ -1052,12 +1247,27 @@ def _verify_formal_pack_v2(
     )
     if envelope_manifest["logical_path"] != "manifest.json":
         raise ValueError("build envelope manifest logical path mismatch")
-    if envelope_manifest["row_count"] != 1 or envelope_manifest["schema"] != "idsafe_motion_pack_manifest_v2":
+    if type(envelope_manifest["row_count"]) is not int or envelope_manifest["row_count"] != 1:
+        raise ValueError("build envelope manifest row_count must be integer 1")
+    if envelope_manifest["schema"] != "idsafe_motion_pack_manifest_v2":
         raise ValueError("build envelope manifest schema/count mismatch")
     if envelope_manifest["sha256"] != _sha256(manifest_path):
         raise ValueError("build envelope manifest SHA-256 mismatch")
-    if envelope_manifest["size_bytes"] != manifest_path.stat().st_size:
+    if (
+        type(envelope_manifest["size_bytes"]) is not int
+        or envelope_manifest["size_bytes"] != manifest_path.stat().st_size
+    ):
         raise ValueError("build envelope manifest size mismatch")
+    staging_ownership = _require_exact_keys(
+        envelope["staging_ownership"],
+        {"nonce"},
+        label="build_envelope.staging_ownership",
+    )
+    if type(staging_ownership["nonce"]) is not str or not re.fullmatch(
+        r"[0-9a-f]{32}",
+        staging_ownership["nonce"],
+    ):
+        raise ValueError("build envelope staging nonce is invalid")
 
     source_clips = sorted(clips, key=_clip_session_id)
     manifest_clips = manifest["clips"]
@@ -1066,6 +1276,7 @@ def _verify_formal_pack_v2(
     usage_counts: Counter[str] = Counter()
     merged_rows: list[dict[str, Any]] = []
     expected_files = {"manifest.json", "build_envelope.json", "merged_motion_samples.jsonl"}
+    expected_directories = {"clips"}
     seen_sessions: set[str] = set()
     for source_clip, raw_clip in zip(source_clips, manifest_clips):
         clip = _require_exact_keys(
@@ -1091,10 +1302,10 @@ def _verify_formal_pack_v2(
         seen_sessions.add(session_id)
         if clip["id"] != session_id or clip["session_id"] != session_id:
             raise ValueError(f"clip session identity mismatch: {session_id}")
-        expected_usage = str(source_clip.get("usage", "train"))
+        expected_usage = source_clip["usage"]
         if clip["usage"] != expected_usage:
             raise ValueError(f"clip usage mismatch: {session_id}")
-        if clip["scene_tags"] != sorted(str(tag) for tag in source_clip.get("scene_tags", [])):
+        if clip["scene_tags"] != sorted(source_clip["scene_tags"]):
             raise ValueError(f"clip scene_tags mismatch: {session_id}")
         usage_counts[expected_usage] += 1
         _validate_tracker_contract(tracker_contract, clip["tracker_contract"])
@@ -1116,12 +1327,18 @@ def _verify_formal_pack_v2(
             raise ValueError(f"source frames schema mismatch: {session_id}")
         if not source_frames.is_file() or source_inventory["sha256"] != _sha256(source_frames):
             raise ValueError(f"source frames SHA-256 mismatch: {session_id}")
-        if source_inventory["size_bytes"] != source_frames.stat().st_size:
+        if (
+            type(source_inventory["size_bytes"]) is not int
+            or source_inventory["size_bytes"] != source_frames.stat().st_size
+        ):
             raise ValueError(f"source frames size mismatch: {session_id}")
         source_rows = _read_jsonl_rows(source_frames)
-        if source_inventory["row_count"] != len(source_rows):
+        if (
+            type(source_inventory["row_count"]) is not int
+            or source_inventory["row_count"] != len(source_rows)
+        ):
             raise ValueError(f"source frames row count mismatch: {session_id}")
-        _, frame_rows = _verify_object_record(
+        published_frames_path, frame_rows = _verify_object_record(
             record=clip["frames"],
             expected_path=frames_logical,
             target=target,
@@ -1129,6 +1346,15 @@ def _verify_formal_pack_v2(
             expected_schema="frame_detections_jsonl_v1",
             forbidden_paths=forbidden_paths,
         )
+        expected_frames_bytes = _canonical_jsonl_bytes(
+            source_rows,
+            sort_key=_frame_sort_key,
+            forbidden_physical_paths=forbidden_paths,
+        )
+        if published_frames_path.read_bytes() != expected_frames_bytes:
+            raise ValueError(
+                f"published canonical frames differ from frozen source frames: {session_id}"
+            )
         _, sample_rows = _verify_object_record(
             record=clip["motion_samples"],
             expected_path=samples_logical,
@@ -1195,6 +1421,7 @@ def _verify_formal_pack_v2(
                 label=f"diagnostic statistics:{session_id}",
             )
         expected_files.update((frames_logical, samples_logical, diagnostics_logical))
+        expected_directories.add(_logical_object_path("clips", session_id))
         if any(str(row.get("session_id", "")) != session_id for row in frame_rows):
             raise ValueError(f"frame session mismatch: {session_id}")
         if any(str(row.get("session_id", "")) != session_id for row in sample_rows):
@@ -1203,7 +1430,13 @@ def _verify_formal_pack_v2(
             raise ValueError(f"clip status mismatch: {session_id}")
         if include_qualitative or expected_usage.lower() != "qualitative_only":
             merged_rows.extend(sample_rows)
-    if manifest["usage_counts"] != dict(sorted(usage_counts.items())):
+    declared_usage_counts = manifest["usage_counts"]
+    if type(declared_usage_counts) is not dict or any(
+        type(usage) is not str or type(count) is not int
+        for usage, count in declared_usage_counts.items()
+    ):
+        raise ValueError("manifest usage_counts keys and counts must use exact string/integer types")
+    if declared_usage_counts != dict(sorted(usage_counts.items())):
         raise ValueError("manifest usage_counts mismatch")
     _, actual_merged_rows = _verify_object_record(
         record=manifest["merged_samples"],
@@ -1222,14 +1455,13 @@ def _verify_formal_pack_v2(
         raise ValueError("merged motion samples do not match declared clip objects")
     if len(actual_merged_rows) != len(merged_rows):
         raise ValueError("merged motion sample count mismatch")
-    actual_files = {
-        path.relative_to(target).as_posix()
-        for path in target.rglob("*")
-        if path.is_file()
-    }
-    if actual_files != expected_files:
+    actual_files, actual_directories = _scan_pack_tree_without_following_links(target)
+    if actual_files != expected_files or actual_directories != expected_directories:
         raise ValueError(
-            f"published object set mismatch: actual={sorted(actual_files)} expected={sorted(expected_files)}"
+            "published pack tree mismatch: "
+            f"files={sorted(actual_files)} expected_files={sorted(expected_files)} "
+            f"directories={sorted(actual_directories)} "
+            f"expected_directories={sorted(expected_directories)}"
         )
     return {
         **manifest,
@@ -1253,6 +1485,7 @@ def _run_formal_pack_v2(
         source_pack=source_pack,
         mode=mode,
     )
+    _validate_formal_source_clip_metadata(clips)
     tracker_contract = _resolve_formal_tracker_contract(derived_pack, clips)
     if tracker_contract is None:
         raise ValueError("schema-v2 formal recipe requires expected_tracker_contract")
@@ -1297,7 +1530,7 @@ def _run_formal_pack_v2(
             include_qualitative=include_qualitative,
         )
 
-    staging, nonce = _create_owned_staging(context["canonical_target"])
+    staging, nonce, staging_identity = _create_owned_staging(context["canonical_target"])
     marker_removed = False
     try:
         manifest = _build_formal_manifest_v2(
@@ -1310,6 +1543,7 @@ def _run_formal_pack_v2(
             tracker_contract=tracker_contract,
             input_snapshot=input_snapshot,
             staging=staging,
+            staging_nonce=nonce,
             include_qualitative=include_qualitative,
         )
         _assert_input_snapshot(input_snapshot)
@@ -1331,7 +1565,8 @@ def _run_formal_pack_v2(
         _cleanup_owned_staging(
             staging,
             nonce,
-            marker_was_verified_and_removed=marker_removed,
+            staging_identity,
+            require_marker=not marker_removed,
         )
         raise
 

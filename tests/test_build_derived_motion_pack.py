@@ -3,10 +3,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from scripts import build_derived_motion_pack as build_pack_module
@@ -229,7 +231,82 @@ def _assert_canonical_jsonl_bytes(test: unittest.TestCase, path: Path) -> list[o
     return rows
 
 
+def _make_directory_link(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=True)
+        return
+    except OSError as symlink_error:
+        completed = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if completed.returncode != 0:
+            raise unittest.SkipTest(
+                f"symlink/junction creation unavailable: {symlink_error}; {completed.stderr}"
+            )
+
+
+def _remove_directory_link(link: Path) -> None:
+    if not os.path.lexists(link):
+        return
+    if link.is_symlink():
+        link.unlink()
+    else:
+        os.rmdir(link)
+
+
 class BuildDerivedMotionPackTest(unittest.TestCase):
+    def test_sample_sort_uses_numeric_target_frame_then_numeric_track_and_fails_closed(self) -> None:
+        rows = [
+            {
+                "session_id": "session",
+                "sample_id": "a_frame_10",
+                "track_id": 1,
+                "history": [{"frame_index": 10}],
+            },
+            {
+                "session_id": "session",
+                "sample_id": "z_frame_2_track_10",
+                "track_id": 10,
+                "history": [{"frame_index": 2}],
+            },
+            {
+                "session_id": "session",
+                "sample_id": "y_frame_2_track_2",
+                "track_id": 2,
+                "history": [{"frame_index": 2}],
+            },
+        ]
+        encoded = build_pack_module._canonical_jsonl_bytes(
+            rows,
+            sort_key=build_pack_module._sample_sort_key,
+        )
+        ordered = [json.loads(line)["sample_id"] for line in encoded.splitlines()]
+        self.assertEqual(
+            ordered,
+            ["y_frame_2_track_2", "z_frame_2_track_10", "a_frame_10"],
+        )
+
+        valid = rows[0]
+        invalid_rows = {
+            "missing_history": {key: value for key, value in valid.items() if key != "history"},
+            "empty_history": {**valid, "history": []},
+            "history_not_list": {**valid, "history": {}},
+            "last_history_not_object": {**valid, "history": [1]},
+            "frame_string": {**valid, "history": [{"frame_index": "10"}]},
+            "frame_bool": {**valid, "history": [{"frame_index": True}]},
+            "track_string": {**valid, "track_id": "1"},
+            "track_bool": {**valid, "track_id": True},
+        }
+        for label, row in invalid_rows.items():
+            with self.subTest(label=label), self.assertRaisesRegex(
+                (TypeError, ValueError),
+                "history|frame_index|track_id",
+            ):
+                build_pack_module._sample_sort_key(row)
+
     def test_formal_pack_records_actual_contract_in_pack_and_each_clip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             actual = get_byte_track_contract()
@@ -524,6 +601,37 @@ class BuildDerivedMotionPackTest(unittest.TestCase):
                         schema="frame_detections_jsonl_v1",
                     )
 
+    def test_formal_manifest_uses_exact_portable_recipe_and_source_config_records(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config, source_config, _, target = _write_formal_pack_fixture(Path(tmp))
+            build_derived_pack(config)
+            manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+            expected_keys = {"logical_path", "sha256", "size_bytes", "row_count", "schema"}
+            self.assertNotIn("recipe_sha256", manifest)
+            self.assertEqual(set(manifest["recipe"]), expected_keys)
+            self.assertEqual(manifest["recipe"]["logical_path"], config.name)
+            self.assertEqual(manifest["recipe"]["sha256"], _sha256(config))
+            self.assertEqual(manifest["recipe"]["size_bytes"], config.stat().st_size)
+            self.assertEqual(manifest["recipe"]["row_count"], 1)
+            self.assertEqual(manifest["recipe"]["schema"], "derived_pack_recipe_yaml_v1")
+            self.assertEqual(set(manifest["source_pack"]), {"name", "config"})
+            self.assertEqual(set(manifest["source_pack"]["config"]), expected_keys)
+            self.assertEqual(manifest["source_pack"]["config"]["logical_path"], source_config.name)
+            self.assertEqual(manifest["source_pack"]["config"]["sha256"], _sha256(source_config))
+            self.assertEqual(
+                manifest["source_pack"]["config"]["schema"],
+                "source_pack_config_yaml_v1",
+            )
+
+        official = build_pack_module._logical_input_record(
+            Path("configs/public_video_v2_bytetrack_idsafe_v2.yaml").resolve(),
+            schema="derived_pack_recipe_yaml_v1",
+        )
+        self.assertEqual(
+            official["logical_path"],
+            "configs/public_video_v2_bytetrack_idsafe_v2.yaml",
+        )
+
     def test_cli_modes_are_mutually_exclusive_and_verify_existing_is_supported(self) -> None:
         with patch.object(
             build_pack_module.sys,
@@ -671,6 +779,57 @@ class BuildDerivedMotionPackTest(unittest.TestCase):
                 contract_probe.assert_not_called()
                 self.assertFalse(target.exists())
 
+    def test_formal_source_clip_metadata_is_strictly_validated_before_contract_or_staging(self) -> None:
+        mutations = {
+            "usage_bool": lambda clips: clips[0].__setitem__("usage", True),
+            "usage_unknown": lambda clips: clips[0].__setitem__("usage", "holdout"),
+            "usage_missing": lambda clips: clips[0].pop("usage"),
+            "scene_tags_string": lambda clips: clips[0].__setitem__("scene_tags", "vehicle"),
+            "scene_tag_bool": lambda clips: clips[0].__setitem__("scene_tags", [True]),
+            "scene_tags_missing": lambda clips: clips[0].pop("scene_tags"),
+            "session_bool": lambda clips: clips[0].__setitem__("id", True),
+            "session_empty": lambda clips: clips[0].__setitem__("id", ""),
+            "session_whitespace": lambda clips: clips[0].__setitem__("id", " clip_a "),
+            "session_path": lambda clips: clips[0].__setitem__("id", "bad/session"),
+            "session_mismatch": lambda clips: clips[0].__setitem__("session_id", "other"),
+            "duplicate_session": lambda clips: clips.append(dict(clips[0])),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                config, source_config, _, target = _write_formal_pack_fixture(Path(tmp))
+                source_payload = json.loads(source_config.read_text(encoding="utf-8"))
+                mutate(source_payload["clips"])
+                source_config.write_text(json.dumps(source_payload), encoding="utf-8")
+                with (
+                    patch.object(
+                        build_pack_module,
+                        "get_byte_track_contract",
+                        side_effect=_SentinelCalled("contract"),
+                    ) as contract_probe,
+                    patch.object(
+                        build_pack_module,
+                        "_create_owned_staging",
+                        side_effect=_SentinelCalled("staging"),
+                    ) as staging_probe,
+                    patch.object(
+                        build_pack_module,
+                        "_summarize_formal_track_diagnostics",
+                        side_effect=_SentinelCalled("statistics"),
+                    ) as statistics_probe,
+                ):
+                    try:
+                        build_derived_pack(config)
+                    except _SentinelCalled as exc:
+                        self.fail(f"clip metadata validation ran too late: {exc}")
+                    except (TypeError, ValueError) as exc:
+                        self.assertRegex(str(exc), "usage|scene_tags|session")
+                    else:
+                        self.fail(f"invalid formal clip metadata accepted: {label}")
+                contract_probe.assert_not_called()
+                staging_probe.assert_not_called()
+                statistics_probe.assert_not_called()
+                self.assertFalse(target.exists())
+
     def test_formal_preflight_resolves_symlink_alias_before_accepting_target(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -700,7 +859,7 @@ class BuildDerivedMotionPackTest(unittest.TestCase):
                     "get_byte_track_contract",
                     side_effect=_SentinelCalled("contract"),
                 ) as contract_probe:
-                    with self.assertRaisesRegex(ValueError, "collision"):
+                    with self.assertRaisesRegex(ValueError, "collision|link|reparse"):
                         build_derived_pack(config, dry_run=True)
                 contract_probe.assert_not_called()
             finally:
@@ -749,8 +908,8 @@ class BuildDerivedMotionPackTest(unittest.TestCase):
             forbidden_keys = {"generated_at", "run_id", "host", "dry_run"}
             self.assertTrue(forbidden_keys.isdisjoint(manifest))
             self.assertEqual(manifest["logical_root"], "idsafe_v2")
-            self.assertEqual(manifest["recipe_sha256"], _sha256(config))
-            self.assertEqual(manifest["source_pack"]["config_sha256"], _sha256(source_config))
+            self.assertEqual(manifest["recipe"]["sha256"], _sha256(config))
+            self.assertEqual(manifest["source_pack"]["config"]["sha256"], _sha256(source_config))
             self.assertEqual(manifest["tracker_contract"], get_byte_track_contract())
             self.assertEqual(
                 [clip["session_id"] for clip in manifest["clips"]],
@@ -807,9 +966,10 @@ class BuildDerivedMotionPackTest(unittest.TestCase):
 
     def test_formal_verify_existing_is_read_only_and_detects_noncanonical_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            config, _, _, target = _write_formal_pack_fixture(Path(tmp))
+            root = Path(tmp)
+            config, _, _, target = _write_formal_pack_fixture(root)
             build_derived_pack(config)
-            before = _tree_state(target)
+            before = _tree_state(root)
             with (
                 patch.object(
                     build_pack_module,
@@ -827,12 +987,65 @@ class BuildDerivedMotionPackTest(unittest.TestCase):
             tracker_probe.assert_not_called()
             staging_probe.assert_not_called()
             self.assertTrue(verified["verified_existing"])
-            self.assertEqual(_tree_state(target), before)
+            self.assertEqual(_tree_state(root), before)
 
             manifest_path = target / "manifest.json"
             manifest_path.write_bytes(manifest_path.read_bytes() + b"\n")
             with self.assertRaisesRegex(ValueError, "canonical"):
                 build_derived_pack(config, verify_existing=True)
+
+    def test_verify_rejects_extra_directories_and_any_link_or_reparse_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config, _, _, target = _write_formal_pack_fixture(Path(tmp))
+            build_derived_pack(config)
+            (target / "extra_empty_directory").mkdir()
+            with self.assertRaisesRegex(ValueError, "tree|directory|entry"):
+                build_derived_pack(config, verify_existing=True)
+
+        for broken in (False, True):
+            with self.subTest(broken=broken), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                config, _, _, target = _write_formal_pack_fixture(root)
+                build_derived_pack(config)
+                external = root / "external_directory"
+                external.mkdir()
+                link = target / "unexpected_link"
+                _make_directory_link(link, external)
+                if broken:
+                    external.rmdir()
+                try:
+                    with self.assertRaisesRegex(ValueError, "link|reparse|entry|tree"):
+                        build_derived_pack(config, verify_existing=True)
+                finally:
+                    _remove_directory_link(link)
+
+    def test_broken_canonical_target_link_fails_before_contract_and_staging(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config, _, _, target = _write_formal_pack_fixture(root)
+            external = root / "external_target"
+            external.mkdir()
+            _make_directory_link(target, external)
+            external.rmdir()
+            try:
+                with (
+                    patch.object(
+                        build_pack_module,
+                        "get_byte_track_contract",
+                        side_effect=_SentinelCalled("contract"),
+                    ) as contract_probe,
+                    patch.object(
+                        build_pack_module,
+                        "_create_owned_staging",
+                        side_effect=_SentinelCalled("staging"),
+                    ) as staging_probe,
+                ):
+                    with self.assertRaises((FileNotFoundError, ValueError)):
+                        build_derived_pack(config, dry_run=True)
+                contract_probe.assert_not_called()
+                staging_probe.assert_not_called()
+            finally:
+                _remove_directory_link(target)
 
     def test_formal_verify_existing_rejects_hash_count_usage_contract_and_path_tampering(self) -> None:
         mutations = {
@@ -849,6 +1062,15 @@ class BuildDerivedMotionPackTest(unittest.TestCase):
             ),
             "path": lambda manifest: manifest["clips"][0]["frames"].__setitem__(
                 "logical_path", r"C:\host\frames.jsonl"
+            ),
+            "recipe_path": lambda manifest: manifest["recipe"].__setitem__(
+                "logical_path", "wrong-recipe.yaml"
+            ),
+            "recipe_extra_key": lambda manifest: manifest["recipe"].__setitem__(
+                "unexpected", "field"
+            ),
+            "source_config_hash": lambda manifest: manifest["source_pack"]["config"].__setitem__(
+                "sha256", "0" * 64
             ),
         }
         for label, mutate in mutations.items():
@@ -871,6 +1093,7 @@ class BuildDerivedMotionPackTest(unittest.TestCase):
                 envelope_path = target / "build_envelope.json"
                 envelope = json.loads(envelope_path.read_text(encoding="utf-8"))
                 envelope["manifest"]["sha256"] = _sha256(manifest_path)
+                envelope["manifest"]["size_bytes"] = manifest_path.stat().st_size
                 envelope_path.write_bytes(
                     json.dumps(
                         envelope,
@@ -882,6 +1105,91 @@ class BuildDerivedMotionPackTest(unittest.TestCase):
                     + b"\n"
                 )
                 with self.assertRaises((ValueError, FileNotFoundError)):
+                    build_derived_pack(config, verify_existing=True)
+
+    def test_verify_rejects_synchronized_published_frame_manifest_and_envelope_tampering(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config, _, _, target = _write_formal_pack_fixture(Path(tmp))
+            build_derived_pack(config)
+            manifest_path = target / "manifest.json"
+            envelope_path = target / "build_envelope.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            clip = manifest["clips"][0]
+            frames_path = target / clip["frames"]["logical_path"]
+            frame_rows = [json.loads(line) for line in frames_path.read_bytes().splitlines()]
+            frame_rows[0]["model_version"] = "tampered_detector"
+            frames_path.write_bytes(
+                build_pack_module._canonical_jsonl_bytes(
+                    frame_rows,
+                    sort_key=build_pack_module._frame_sort_key,
+                )
+            )
+            clip["frames"]["sha256"] = _sha256(frames_path)
+            clip["frames"]["size_bytes"] = frames_path.stat().st_size
+
+            diagnostics_path = target / clip["track_diagnostics"]["logical_path"]
+            diagnostics = json.loads(diagnostics_path.read_text(encoding="utf-8"))
+            diagnostics["object_lineage"]["frames"] = dict(clip["frames"])
+            diagnostics_path.write_bytes(build_pack_module._canonical_json_bytes(diagnostics))
+            clip["track_diagnostics"]["sha256"] = _sha256(diagnostics_path)
+            clip["track_diagnostics"]["size_bytes"] = diagnostics_path.stat().st_size
+
+            manifest_path.write_bytes(build_pack_module._canonical_json_bytes(manifest))
+            envelope = json.loads(envelope_path.read_text(encoding="utf-8"))
+            envelope["manifest"]["sha256"] = _sha256(manifest_path)
+            envelope["manifest"]["size_bytes"] = manifest_path.stat().st_size
+            envelope_path.write_bytes(build_pack_module._canonical_json_bytes(envelope))
+
+            with self.assertRaisesRegex(ValueError, "frozen|canonical frames|source frames"):
+                build_derived_pack(config, verify_existing=True)
+
+    def test_verify_rejects_bool_for_every_integer_one_contract(self) -> None:
+        mutations = {
+            "envelope_schema": (
+                "envelope",
+                lambda payload: payload.__setitem__("schema_version", True),
+            ),
+            "envelope_manifest_row_count": (
+                "envelope",
+                lambda payload: payload["manifest"].__setitem__("row_count", True),
+            ),
+            "usage_count": (
+                "manifest",
+                lambda payload: payload["usage_counts"].__setitem__("train", True),
+            ),
+            "recipe_row_count": (
+                "manifest",
+                lambda payload: payload["recipe"].__setitem__("row_count", True),
+            ),
+            "source_config_row_count": (
+                "manifest",
+                lambda payload: payload["source_pack"]["config"].__setitem__(
+                    "row_count", True
+                ),
+            ),
+            "diagnostics_row_count": (
+                "manifest",
+                lambda payload: payload["clips"][0]["track_diagnostics"].__setitem__(
+                    "row_count", True
+                ),
+            ),
+        }
+        for label, (location, mutate) in mutations.items():
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                config, _, _, target = _write_formal_pack_fixture(Path(tmp))
+                build_derived_pack(config)
+                manifest_path = target / "manifest.json"
+                envelope_path = target / "build_envelope.json"
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                envelope = json.loads(envelope_path.read_text(encoding="utf-8"))
+                mutate(manifest if location == "manifest" else envelope)
+                if location == "manifest":
+                    manifest_path.write_bytes(build_pack_module._canonical_json_bytes(manifest))
+                    envelope["manifest"]["sha256"] = _sha256(manifest_path)
+                    envelope["manifest"]["size_bytes"] = manifest_path.stat().st_size
+                envelope_path.write_bytes(build_pack_module._canonical_json_bytes(envelope))
+
+                with self.assertRaisesRegex(ValueError, "integer|count|identity"):
                     build_derived_pack(config, verify_existing=True)
 
     def test_recursive_portable_payload_guard_rejects_host_and_staging_paths(self) -> None:
@@ -1030,6 +1338,65 @@ class BuildDerivedMotionPackTest(unittest.TestCase):
                     build_derived_pack(config)
             self.assertFalse(target.exists())
             self.assertEqual(list(target.parent.glob(f".{target.name}.staging-*")), [])
+
+    def test_staging_cleanup_never_deletes_replacement_directory_with_foreign_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config, _, _, target = _write_formal_pack_fixture(Path(tmp))
+            foreign_sentinel: Path | None = None
+
+            def replace_during_marker_write(path: Path, _payload: object, **_kwargs: object) -> None:
+                nonlocal foreign_sentinel
+                staging = Path(path).parent
+                shutil.rmtree(staging)
+                staging.mkdir()
+                foreign_sentinel = staging / "foreign.txt"
+                foreign_sentinel.write_text("foreign", encoding="utf-8")
+                raise RuntimeError("marker replacement race")
+
+            with patch.object(
+                build_pack_module,
+                "_write_canonical_json",
+                side_effect=replace_during_marker_write,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "marker replacement race"):
+                    build_derived_pack(config)
+            self.assertIsNotNone(foreign_sentinel)
+            self.assertTrue(foreign_sentinel.is_file())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config, _, _, target = _write_formal_pack_fixture(Path(tmp))
+            foreign_sentinel = None
+
+            def replace_before_rename(source: object, _destination: object) -> None:
+                nonlocal foreign_sentinel
+                staging = Path(source)
+                shutil.rmtree(staging)
+                staging.mkdir()
+                foreign_sentinel = staging / "foreign.txt"
+                foreign_sentinel.write_text("foreign", encoding="utf-8")
+                raise FileExistsError("rename replacement race")
+
+            with patch.object(build_pack_module.os, "rename", side_effect=replace_before_rename):
+                with self.assertRaisesRegex(FileExistsError, "rename replacement race"):
+                    build_derived_pack(config)
+            self.assertIsNotNone(foreign_sentinel)
+            self.assertTrue(foreign_sentinel.is_file())
+            self.assertFalse(target.exists())
+
+    def test_build_envelope_records_the_owned_staging_nonce(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config, _, _, target = _write_formal_pack_fixture(Path(tmp))
+            nonce = "a" * 32
+            with patch.object(
+                build_pack_module.uuid,
+                "uuid4",
+                return_value=SimpleNamespace(hex=nonce),
+            ):
+                build_derived_pack(config)
+            envelope = json.loads((target / "build_envelope.json").read_text(encoding="utf-8"))
+            self.assertEqual(envelope["staging_ownership"], {"nonce": nonce})
+            verified = build_derived_pack(config, verify_existing=True)
+            self.assertTrue(verified["verified_existing"])
 
     def test_formal_build_detects_source_drift_and_target_race_before_publication(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
