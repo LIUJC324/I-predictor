@@ -13,9 +13,9 @@
 - M2 开始前必须验证 `67297da` 与 `65c7a64` 都是当前 HEAD 的祖先、固定 M1 report/review 哈希未漂移、M1 executable/config/test paths 自 `67297da` 未变且工作树干净；不得重做、重提或覆盖已经完成的 M1 Task 6。
 - `datasets/motion_samples/public_video_v2`、`public_video_v2_bytetrack`、`run_20260710_201437`、旧 registry profile、旧配置和旧报告均不可原地覆盖。
 - candidate 选择只能消费独立 canonical `selection_pack_view.json`、val、val class/scene slices 和 val matched-retention。该 view 只有 val/val slices 与 lineage 哈希并有独立 SHA-256；selector 不得打开、解析或接收物理 full-pack comparison、test 字段、per-clip test metric 或 test-tagged evidence。
-- split 构建可以物化并哈希 test 资产，但在选择决议冻结前，任何模型、baseline、metric 或 selector 都不得读取 test rows/labels 或产生 test 指标。冻结后仅允许权威 M2 run 做一次 supervised final-test evaluation 并生成最终报告。现有 `mixkit_2026_dark_tunnel`、`mixkit_4442_times_square_sunny` 及使用它们的 serving 场景已经被历史流程观察，只能称为 `regression_not_sealed_holdout`，不得宣称封存 holdout 或独立泛化证据。
+- split 构建和 pre-selection pack audit 可以物化 test 资产并记录 logical path、byte SHA-256、size、row count、usage 与结构/schema 完整性，但在选择决议冻结前，任何模型、baseline、metric、quality statistic 或 selector 都不得读取/解析 test rows/labels，或产生 class distribution、short-track、velocity-jump、ID-switch、per-clip numeric difference 等 test 派生统计。冻结后仅允许权威 M2 run 在父进程一次性 grant 下启动一个 final-test child；该 child 首次读取 test rows 后同时生成 test 数据质量审计与 supervised final-test regression，二者共享同一已消费 ledger。现有 `mixkit_2026_dark_tunnel`、`mixkit_4442_times_square_sunny` 及使用它们的 serving 场景已经被历史流程观察，只能称为 `regression_not_sealed_holdout`，不得宣称封存 holdout 或独立泛化证据。
 - final test regression 可以按预注册门槛阻塞 M2 发布，但不得回写阈值、重选或微调同一 candidate；若 test 反馈导致 candidate 改变，必须冻结新的、从未被训练/评估/serving 使用过的 holdout manifest，旧 test 永久降级为 regression。
-- 正式 M2 run 必须包含 pack comparison、formal split audit、完整 idsafe evaluation、selection、registry audit、val scene slices、val uncertainty、final test regression、serving、单流/多流 stability、health 和 acceptance；缺失、skipped、non-finite、hash mismatch 或非零 child exit 都 fail closed。
+- 正式 M2 run 必须包含 pre-selection structural pack comparison、formal split audit、完整 idsafe evaluation、selection、registry audit、val scene slices、val uncertainty、一次性 final-test data audit 与 regression、serving、单流/多流 stability、health 和 acceptance；缺失、skipped、non-finite、hash mismatch 或非零 child exit 都 fail closed。
 - 正式 run 的所有 child CLI 都支持成对参数 `--run-id` 与 `--output-root`。formal 模式下 child 只能写 `<output_root>/<run_id>/<component>/`；任一参数缺失、component 已存在或任何 child 尝试写 run root 外路径、固定 diagnostics 或 `latest` 都失败。authority parent 以 exclusive create 建立 run root 和 `run_context.json`；staging 的第一个 child 可原子建立同结构 root，后续 child 只能校验并加入同一 context，不能覆盖已有 component。
 - run-root 外写入只有显式 parent control-plane 例外：comparison child 成功后所属 top-level parent 可发布 `outputs/idsafe_pretraining/pack_comparison_index.json`；training child 成功后所属 parent 可先发布内容寻址 `outputs/idsafe_candidates/sha256/<candidate_bundle_sha256>/`，再更新 `outputs/idsafe_candidates/candidate_index.json`；authority parent 可发布 `outputs/idsafe_test_evaluation_access/<test_split_sha256>.json`。publisher 必须持 per-key 跨进程锁、校验规范化目标严格命中白名单并用同卷临时文件/目录加原子 rename；comparison/candidate bundle/index 相同 canonical bytes 是幂等 no-op、不同 bytes fail closed。test ledger 是显式非幂等例外：parent 在启动 final-test child 前持锁 exclusive-create `reserved` 记录，任何已存在记录（即使字节相同）都以 `test_already_accessed` 拒绝第二次访问；child 完成后 parent 在不释放锁的情况下原子写 terminal 状态，child 从不写全局 ledger。
 - M2 authority 不创建或更新 `latest.json`；任何历史 `latest` 只能作人工便利索引，不进入 registry hash，也不能作为 acceptance 输入。
@@ -353,7 +353,7 @@ Expected: tracked worktree is clean before publication; the first split command 
 - Create: `configs/idsafe_pack_comparison.yaml`
 
 **Interfaces:**
-- Produces: canonical physical full-pack `pack_comparison.json` for data audit, an independently hashed canonical val-only `selection_pack_view.json` for selection, run envelope and validated state transition. Only the top-level parent publisher may update the comparison index after the child succeeds.
+- Produces: canonical physical full-pack structural `pack_comparison.json` with train/val derived statistics but test structural inventory only, an independently hashed canonical val-only `selection_pack_view.json` for selection, run envelope and validated state transition. Only the top-level parent publisher may update the comparison index after the child succeeds.
 
 - [ ] **Step 1: Define the only legal M2 states and transitions**
 
@@ -371,7 +371,7 @@ candidate_selected -> candidate_release_blocked_after_frozen_test
 
 - [ ] **Step 2: Write failing comparison and state tests**
 
-The physical full-pack comparison covers source config/frames hashes, schema/tracker contract, merged/split hashes, usage/session sets, class/session distribution, short-track ratio, velocity jump, ID-switch proxy and per-clip differences across the pack. It is data-audit/frozen-report evidence only and is never passed to the selector. The same child separately emits `selection_pack_view.json` with `artifact_kind: val_only_selection_view`, full comparison SHA-256 as lineage only, val manifest/session hashes, val class/scene membership and val-only summary fields. It contains no test partition, test session ID, test count, test metric, per-clip test field or `selection_pack_view_sha256` self-field. After writing canonical bytes, the child computes the file SHA-256 and records it in the external `pack_comparison/control_record.json`; canonical lineage decision/evaluation/selection objects copy that externally verified digest. Source frames drift, session usage drift, duplicate sessions, missing fields or NaN/Infinity fail closed. Same inputs produce identical canonical bytes/digest; changing any view byte makes control-record and downstream lineage verification fail.
+The physical full-pack comparison covers source config/frames hashes, schema/tracker contract, merged/split hashes and usage/session mapping. For train/val it may additionally compute class/session distribution, short-track ratio, velocity jump, ID-switch proxy and per-clip numeric differences. For test, pre-selection code may only copy manifest-declared logical path, byte SHA-256, size, row count, usage and schema/structure validation. A row-parser sentinel permits the dedicated binary digest helper but fails on text decoding, JSONL iteration or label/sample deserialization for any test path. Test class labels, track lengths, velocities, associations and all numeric quality statistics are absent until the one granted final-test child. The comparison is frozen data-audit evidence only and is never passed to the selector. The same child separately emits `selection_pack_view.json` with `artifact_kind: val_only_selection_view`, full comparison SHA-256 as lineage only, val manifest/session hashes, val class/scene membership and val-only summary fields. It contains no test partition, test session ID, test count, test metric, per-clip test field or `selection_pack_view_sha256` self-field. After writing canonical bytes, the child computes the file SHA-256 and records it in the external `pack_comparison/control_record.json`; canonical lineage decision/evaluation/selection objects copy that externally verified digest. Source frames drift, session usage drift, duplicate sessions, missing fields or NaN/Infinity fail closed. Same inputs produce identical canonical bytes/digest; changing any view byte makes control-record and downstream lineage verification fail.
 
 Add paired CLI semantics:
 
@@ -403,7 +403,7 @@ $comparisonRecord = "$pretrainOutputRoot/$pretrainRunId/pack_comparison/control_
 py -3.11 scripts/publish_idsafe_control_record.py --kind pack-comparison-index --source $comparisonRecord --target outputs/idsafe_pretraining/pack_comparison_index.json
 ```
 
-Expected: child writes immutable full comparison plus val-only view inside its run root and exits; only afterward the top-level parent publisher atomically updates `outputs/idsafe_pretraining/pack_comparison_index.json` as a non-authoritative pointer. The decision is exactly one of `equivalent_unbound_retrain_required` or `data_changed_retrain_required`. Full-pack test statistics are data-audit content only and never become selector input.
+Expected: child writes immutable structural full-pack comparison plus val-only view inside its run root and exits; only afterward the top-level parent publisher atomically updates `outputs/idsafe_pretraining/pack_comparison_index.json` as a non-authoritative pointer. The decision is exactly one of `equivalent_unbound_retrain_required` or `data_changed_retrain_required`. Test contributes only manifest/byte-level structural identity; no test row is opened and no test-derived statistic exists before selection freeze.
 
 ---
 
@@ -472,7 +472,7 @@ $candidateRecord = "$trainOutputRoot/$trainRunId/candidate/control_record.json"
 py -3.11 scripts/publish_idsafe_control_record.py --kind candidate-publication --source $candidateRecord --target-root outputs/idsafe_candidates
 ```
 
-Expected: child writes only `$trainOutputRoot/$trainRunId/candidate/`. Parent publication creates/verifies the immutable content-addressed bundle, then creates/updates `outputs/idsafe_candidates/candidate_index.json`; bundle manifest/index both preserve Task 4 retrain reason, `candidate_bundle_sha256`, checkpoint hash and state `candidate_trained_selection_required`, with no test observation. Later gates resolve and verify the canonical bundle itself, never trust the pointer.
+Expected: child writes only `$trainOutputRoot/$trainRunId/candidate/`. Parent publication creates/verifies the immutable content-addressed bundle, then creates/updates `outputs/idsafe_candidates/candidate_index.json`. The bundle manifest preserves Task 4 retrain reason, checkpoint/input lineage and state `candidate_trained_selection_required`, explicitly without `candidate_bundle_sha256`; the external sealed envelope, control record, content-addressed directory and candidate index preserve the materialized bundle digest. No test row was observed. Later gates resolve and verify the canonical bundle itself, never trust the pointer.
 
 ---
 
@@ -488,7 +488,7 @@ Expected: child writes only `$trainOutputRoot/$trainRunId/candidate/`. Parent pu
 
 **Interfaces:**
 - Consumes: immutable candidate bundle, exact candidate-bound evaluation config, canonical val-only selection view and its external comparison control record; never consumes the full-pack comparison as model-selection evidence.
-- Produces: canonical `selection_evaluation_manifest.json` from val only and, only after selection freeze plus a parent-issued test-access grant, `final_test_regression_report.json`.
+- Produces: canonical `selection_evaluation_manifest.json` from val only and, only after selection freeze plus a parent-issued test-access grant, one child-owned pair `final_test_data_audit.json` and `final_test_regression_report.json` from the same test-row load.
 
 - [ ] **Step 1: Make every evaluation child same-run aware**
 
@@ -528,9 +528,9 @@ Matched-retention uses target retention `0.80`, tolerance `0.01`, the same val s
 
 - [ ] **Step 4: Define final test access and regression semantics**
 
-`--phase final-test` requires a frozen `candidate_selected` decision whose candidate/evaluation/provenance/config/view hashes match the run and a run-local parent-issued `test_access_grant.json`. The evaluation child is forbidden from writing outside its component and never creates the global ledger. Authority parent holds the per-test-split lock, fails before child launch if `outputs/idsafe_test_evaluation_access/<test_split_sha256>.json` already exists, exclusive-creates a `reserved` ledger and run-local grant, launches the child, then atomically records terminal child status before releasing the lock. A crashed/failed attempt remains consumed and cannot be retried; prior split construction/hash verification is not counted as a model evaluation.
+`--phase final-test` requires a frozen `candidate_selected` decision whose candidate/evaluation/provenance/config/view hashes match the run and a run-local parent-issued `test_access_grant.json`. The evaluation child is forbidden from writing outside its component and never creates the global ledger. Authority parent holds the per-test-split lock, fails before child launch if `outputs/idsafe_test_evaluation_access/<test_split_sha256>.json` already exists, exclusive-creates a `reserved` ledger and run-local grant, launches one child that loads the test rows once and derives both the data-quality audit and model regression report, then atomically records both hashes plus terminal child status before releasing the lock. A crashed/failed attempt remains consumed and cannot be retried; prior split construction and byte/hash/schema verification never open test rows and are not counted as the granted supervised access.
 
-The one final report uses the historical test sessions only as regression, states that the clips also appear in serving configs, and cannot claim sealed holdout/generalization. It applies the same fixed membership derivation and discloses that test `night == low_light` for `mixkit_2026_dark_tunnel`, while `crowded` overlaps derived `mixed_traffic` for `mixkit_4442_times_square_sunny`; membership hash and overlap matrix remain mandatory. Pre-registered regression gates may produce `candidate_release_blocked_after_frozen_test`; they cannot produce a different selected candidate or threshold. A subsequent candidate cycle requires a new never-observed holdout manifest and split hash.
+The final child first writes `final_test_data_audit.json` containing the deferred test class/session distribution, short-track ratio, velocity-jump, ID-switch proxy, per-clip numeric differences and structural cross-checks, then writes the model regression report over the identical in-memory row set; both bind to the same split hash/grant and are indivisible required evidence. The report uses the historical test sessions only as regression, states that the clips also appear in serving configs, and cannot claim sealed holdout/generalization. It applies the same fixed membership derivation and discloses that test `night == low_light` for `mixkit_2026_dark_tunnel`, while `crowded` overlaps derived `mixed_traffic` for `mixkit_4442_times_square_sunny`; membership hash and overlap matrix remain mandatory. Pre-registered regression gates may produce `candidate_release_blocked_after_frozen_test`; they cannot produce a different selected candidate or threshold. A subsequent candidate cycle requires a new never-observed holdout manifest and split hash.
 
 - [ ] **Step 5: Verify and commit without running the real test**
 
@@ -688,11 +688,11 @@ Expected: schema implementation is committed; no unresolved candidate placeholde
 The orchestrator creates the run root with exclusive semantics and executes sequentially:
 
 1. clean-revision preflight and environment capture, including Python/Torch/NumPy/Ultralytics/lap; record starting HEAD and empty dirty-content hash;
-2. physical full-pack comparison data audit, independent canonical val-only selection view, plus `split_motion_samples.py --verify-existing --run-id $runId --output-root $outputRoot`, producing `formal_split_audit/split_audit.json` from the published split without rewriting it;
+2. physical full-pack structural comparison (train/val derived statistics, test hash/size/count/usage/schema only with a no-row-parser sentinel), independent canonical val-only selection view, plus `split_motion_samples.py --verify-existing --run-id $runId --output-root $outputRoot`, producing `formal_split_audit/split_audit.json` from the published split without rewriting or parsing test rows;
 3. complete selection-phase idsafe evaluation from the val-only view: baseline, val overall/class/scene and matched-retention uncertainty, using exact committed candidate-bound config bytes;
 4. val-only selector consuming only that view, followed by a frozen selection decision;
 5. registry audit against the freshly reproduced evaluation/selection hashes;
-6. authority parent acquires the test-split control-plane lock, refuses any existing ledger, exclusive-creates the global `reserved` ledger plus run-local grant, runs one final-test child confined to the run root, atomically records terminal status, then releases the lock;
+6. authority parent acquires the test-split control-plane lock, refuses any existing ledger, exclusive-creates the global `reserved` ledger plus run-local grant, runs one final-test child confined to the run root that emits both deferred `final_test_data_audit.json` and `final_test_regression_report.json` from one row load, atomically records both hashes and terminal status, then releases the lock;
 7. three-scenario serving regression;
 8. single-stream stability;
 9. multi-stream stability;
@@ -700,7 +700,7 @@ The orchestrator creates the run root with exclusive semantics and executes sequ
 11. M2 acceptance over the same run;
 12. end-of-run check that HEAD equals starting HEAD and the dirty-content hash is still the canonical empty-list hash.
 
-Every child receives the identical `--run-id` and `--output-root`. The parent records full argv, start/end, exit code, stdout/stderr artifact and expected output hash. No child may consume a report whose run ID, current git revision, data/config/view hashes or candidate lineage differs. Child output confinement has no path exception; only the parent-held `IdsafeControlPlane` capability can write normalized allowlisted records. Full-pack comparison is checked as data audit and frozen-report lineage, never passed as selector input.
+Every child receives the identical `--run-id` and `--output-root`. The parent records full argv, start/end, exit code, stdout/stderr artifact and expected output hash. No child may consume a report whose run ID, current git revision, data/config/view hashes or candidate lineage differs. Child output confinement has no path exception; only the parent-held `IdsafeControlPlane` capability can write normalized allowlisted records. The pre-selection full-pack comparison is structural for test and never opens its rows or reaches selector input; all test-derived statistics exist only in the post-freeze granted final-test component.
 
 Extend `smoke_test_pipeline.py` and `health_check.py` with paired `--run-id`/`--output-root` plus `--no-publish-latest`. In formal/isolated mode smoke exclusively owns `<output_root>/<run_id>/smoke/`, returns its report path to health, and must not read, write, copy or update `outputs/smoke_tests/latest_frames.jsonl`, `latest_predictions.jsonl`, any fixed diagnostics report or any `latest*` pointer. Health passes the same run pair and no-publish flag to smoke, records the exact run-local report hash under its own component, and fails if smoke reports any path outside the run root. Legacy calls remain compatible only outside formal/isolated mode.
 
@@ -712,7 +712,7 @@ After steps 1–10, write immutable `evidence_manifest.json` containing all pre-
 
 - [ ] **Step 3: Write RED tests**
 
-Cover missing full pack comparison, selection view, formal split audit, selection evaluation, scene/uncertainty output, selection, registry audit, final test report, serving, either stability report, health or acceptance; mixed run IDs; stale git revision; dirty content; output outside run root; reused run directory; fixed/latest report substitution; child exit 0 with missing report; skipped/non-finite; forged canonical hash; and acceptance returning success for `needs_attention`.
+Cover missing full pack comparison, selection view, formal split audit, selection evaluation, scene/uncertainty output, selection, registry audit, final test data audit, final test regression report, serving, either stability report, health or acceptance; mixed run IDs; stale git revision; dirty content; output outside run root; reused run directory; fixed/latest report substitution; child exit 0 with missing report; skipped/non-finite; forged canonical hash; and acceptance returning success for `needs_attention`.
 
 RED tests additionally prove all of the following before implementation:
 
@@ -721,6 +721,7 @@ RED tests additionally prove all of the following before implementation:
 - selection staging seal succeeds only on the clean Commit A revision, rejects a dirty/revision-mixed child or missing external view digest, and makes every later append fail; separate fixture IDs prove Commit B core and authority cannot reuse that context;
 - concurrent parents serialize on the per-key lock; identical comparison/candidate bundle/index publication is idempotent, conflicting publication fails, and any pre-existing test ledger makes a second final-test access fail before the child starts;
 - a failed or crashed final-test child leaves the parent reservation consumed, and the ledger is never deleted to enable a retry;
+- sentinels prove comparison/split/selection stages may binary-hash but never decode/iterate/deserialize test JSONL rows, while the granted final-test child alone produces both deferred test-data statistics and regression hashes before the parent finalizes the consumed ledger;
 - the preflight fixture whose HEAD already contains both `67297da` and `65c7a64` runs read-only ancestry/hash/path/unit/static verification, never invokes `git commit`, and therefore cannot fail with `nothing to commit`;
 - performance children are sequential and health consumes existing same-run reports without rerunning final test or serving/stability.
 
@@ -932,9 +933,9 @@ The authoritative `run_manifest.json` is the M2 result. Do not update README, re
 
 ## Plan Self-Review Checklist
 
-- **No test leakage:** Tasks 3 and 5 keep training blind to test; Tasks 4, 6 and 7 enforce an independently hashed val-only selection view and reject full-report/test fields; Task 11 is the first and only real supervised test access after selection freeze.
+- **No test leakage:** Tasks 3 and 5 keep training blind to test; Task 4 limits pre-selection test handling to byte/hash/count/usage/schema inventory with a no-row-parser sentinel; Tasks 6 and 7 enforce an independently hashed val-only selection view and reject full-report/test fields. Task 11's granted final-test child is the first and only test-row decode/iteration after selection freeze and emits both deferred data audit and regression evidence under one consumed ledger.
 - **Regression disclosure:** historical test-serving clips are always `regression_not_sealed_holdout`; a test-driven candidate change requires a new holdout.
-- **Same-run proof:** Task 9 includes full-pack audit, val-only selection view, split audit, idsafe evaluation, selection, registry, final test, serving, both stability gates, health and acceptance; every child receives the same `run_id/output_root` and writes only its component.
+- **Same-run proof:** Task 9 includes structural full-pack audit, val-only selection view, split audit, idsafe evaluation, selection, registry, one-grant final-test data audit/regression pair, serving, both stability gates, health and acceptance; every child receives the same `run_id/output_root` and writes only its component.
 - **Immutable lineage:** pack and split publish once; training child seals a run-local bundle and parent atomically publishes identical bytes to the allowlisted content-addressed root. Candidate bundle/full comparison/view/evaluation/selection hashes are reproduced or cross-validated in authority and matched to registry rather than copied from an old manifest.
 - **Training provenance:** git revision/dirty content hash, Python/Torch/key dependency versions, raw CLI, raw config hash, canonical effective config and reinit semantics are mandatory.
 - **State consistency:** `data_changed_retrain_required` and `equivalent_unbound_retrain_required` feed `candidate_configs_frozen_selection_required` before selection, with no post-test reselection transition.
