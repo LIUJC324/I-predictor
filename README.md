@@ -303,8 +303,8 @@ python scripts/train_motion_predictor.py --config configs/target_domain_finetune
 - 6 epoch 短轮微调产出 `run_20260710_201437`：ByteTrack val FDE `23.03`（常速度 `69.91`），test FDE 从微调前 `12.99` 降至 `12.45`；夜间 val 切片小幅退化，暂保留旧 checkpoint 作为回退。
 - 新 checkpoint 的不确定度建议阈值为 `51.1550`，val 保留率约 `84.92%`；拥挤、低光和白天 serving 回归的 `ok_ratio` 分别约为 `50.98%`、`88.39%` 和 `66.63%`。
 - checkpoint 注册表审计已覆盖 3 个 profile；当前稳定、ByteTrack 和 KITTI profile 均通过 SHA-256 与契约校验。正式 ByteTrack 门禁要求选中 `public_v2_bytetrack_20260710` 且禁止静默 fallback。
-- 流式稳定性门禁连续处理 5 个 session、2250 帧：拒绝/失败为 `0`，自动 reset `4` 次，本机最近复验吞吐约 `130-135 FPS`，RSS 峰值增长低于 `1 MB`、GPU 峰值增长约 `0.35 MB`，最大活跃轨迹 `10`。
-- 三流并发门禁处理 `1956/1956` 帧，最近一次独占复验聚合吞吐 `18.62 FPS`；固定注入 `1` 次 frame-order 故障，隔离和恢复均为 `1` 次、非预期错误为 `0`，模型只加载 `1` 次且逐流两轮签名一致，最终快照为 `quiescent`。
+- 流式稳定性门禁连续处理 5 个 session、2250 帧：拒绝/失败为 `0`，自动 reset `4` 次；2026-07-13 本机单次复验为 `207.66 FPS`，RSS/GPU 峰值增长约 `4.10/0.92 MB`，最大活跃轨迹 `10`。该快照用于回归审计，不是容量承诺。
+- 三流并发门禁处理 `1956/1956` 帧；2026-07-13 本机单次独占复验为 `174.13 FPS`，RSS/GPU 峰值增长约 `7.05/1.45 MB`；固定注入 `1` 次 frame-order 故障，隔离和恢复均为 `1` 次、非预期错误为 `0`，模型只加载 `1` 次且逐流两轮签名一致，最终快照为 `quiescent`。该快照同样不代表生产容量或安全结论。
 - serving 输出的 `quality_diagnostics` 已包含 `association_score`、`association_center_fallback`、`association_center_speed`、`association_scale_ratio` 和 `association_velocity_cosine`，可用于判断轨迹是否由 fallback 续接以及续接是否可信。
 - `export_manual_review_cases.py` 可从预测 JSONL 中按风险和场景多样性抽取人工核验样本，缓解公开视频伪标签缺少人工真值的问题；当前本地清单为 60 个样本。
 - `render_manual_review_sheet.py` 可把核验样本渲染成自包含 HTML，小图中蓝色为历史轨迹、红色为预测轨迹，并提供可选 source video 时间点链接，便于人工判断。
