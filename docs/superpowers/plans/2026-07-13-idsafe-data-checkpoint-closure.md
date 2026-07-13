@@ -13,7 +13,7 @@
 - M2 开始前必须验证 `67297da` 与 `65c7a64` 都是当前 HEAD 的祖先、固定 M1 report/review 哈希未漂移、M1 executable/config/test paths 自 `67297da` 未变且工作树干净；不得重做、重提或覆盖已经完成的 M1 Task 6。
 - `datasets/motion_samples/public_video_v2`、`public_video_v2_bytetrack`、`run_20260710_201437`、旧 registry profile、旧配置和旧报告均不可原地覆盖。
 - candidate 选择只能消费独立 canonical `selection_pack_view.json`、val、val class/scene slices 和 val matched-retention。该 view 只有 val/val slices 与 lineage 哈希并有独立 SHA-256；selector 不得打开、解析或接收物理 full-pack comparison、test 字段、per-clip test metric 或 test-tagged evidence。
-- split 构建和 pre-selection pack audit 可以物化 test 资产并记录 logical path、byte SHA-256、size、row count、usage 与结构/schema 完整性，但在选择决议冻结前，任何模型、baseline、metric、quality statistic 或 selector 都不得读取/解析 test rows/labels，或产生 class distribution、short-track、velocity-jump、ID-switch、per-clip numeric difference 等 test 派生统计。冻结后仅允许权威 M2 run 在父进程一次性 grant 下启动一个 final-test child；该 child 首次读取 test rows 后同时生成 test 数据质量审计与 supervised final-test regression，二者共享同一已消费 ledger。现有 `mixkit_2026_dark_tunnel`、`mixkit_4442_times_square_sunny` 及使用它们的 serving 场景已经被历史流程观察，只能称为 `regression_not_sealed_holdout`，不得宣称封存 holdout 或独立泛化证据。
+- split 构建和 pre-selection pack audit 可以物化 test 资产并记录 logical path、byte SHA-256、size、manifest-authoritative row count、usage，以及对象记录 key/type 与 declared schema 完整性；这里的 schema 完整性不是 test row-level JSON/schema validation。选择决议冻结前，任何模型、baseline、metric、quality statistic 或 selector 都不得读取/解析 test rows/labels，或产生 class distribution、short-track、velocity-jump、ID-switch、per-clip numeric difference 等 test 派生统计。冻结后仅允许权威 M2 run 在父进程一次性 grant 下启动一个 final-test child；该 child 首次读取 test rows 后同时生成 test 数据质量审计与 supervised final-test regression，二者共享同一已消费 ledger。现有 `mixkit_2026_dark_tunnel`、`mixkit_4442_times_square_sunny` 及使用它们的 serving 场景已经被历史流程观察，只能称为 `regression_not_sealed_holdout`，不得宣称封存 holdout 或独立泛化证据。
 - final test regression 可以按预注册门槛阻塞 M2 发布，但不得回写阈值、重选或微调同一 candidate；若 test 反馈导致 candidate 改变，必须冻结新的、从未被训练/评估/serving 使用过的 holdout manifest，旧 test 永久降级为 regression。
 - 正式 M2 run 必须包含 pre-selection structural pack comparison、formal split audit、完整 idsafe evaluation、selection、registry audit、val scene slices、val uncertainty、一次性 final-test data audit 与 regression、serving、单流/多流 stability、health 和 acceptance；缺失、skipped、non-finite、hash mismatch 或非零 child exit 都 fail closed。
 - 正式 run 的所有 child CLI 都支持成对参数 `--run-id` 与 `--output-root`。formal 模式下 child 只能写 `<output_root>/<run_id>/<component>/`；任一参数缺失、component 已存在或任何 child 尝试写 run root 外路径、固定 diagnostics 或 `latest` 都失败。authority parent 以 exclusive create 建立 run root 和 `run_context.json`；staging 的第一个 child 可原子建立同结构 root，后续 child 只能校验并加入同一 context，不能覆盖已有 component。
@@ -286,8 +286,8 @@ Expected: first command atomically publishes one pack; second default-build comm
 - Create: `configs/target_domain_finetune_public_v2_bytetrack_idsafe_v2.yaml`
 
 **Interfaces:**
-- Consumes: schema-v2 data manifest and source `configs/public_video_v2.yaml` only as a hash/content cross-check.
-- Produces: atomically published pack-local `splits/motion_samples_split_manifest.json` and train/val/test JSONL files.
+- Consumes: schema-v2 data manifest whose `clips[].usage` and `clips[].motion_samples` object declarations are the only formal split authority; source `configs/public_video_v2.yaml` is only a hash/content cross-check, while `--input` is only the declared merged-object logical-path/hash/size cross-check and is never a row-allocation source.
+- Produces: atomically published pack-local `splits/motion_samples_split_manifest.json` and deterministic train/val/test JSONL files. The test output is a fixed-order binary concatenation of manifest-declared per-clip objects, and its row count is inherited rather than observed from physical bytes.
 
 - [ ] **Step 1: Add formal CLI and failing tests**
 
@@ -300,17 +300,22 @@ py -3.11 scripts/split_motion_samples.py --input datasets/motion_samples/public_
 Tests require:
 
 - `--require-versioned-manifest` without both `--data-manifest` and `--pack-config` fails;
-- the data manifest's clip `usage` is the sole split authority;
-- `source_pack.config_sha256` must equal the current `--pack-config` SHA-256, and the config's session/usage mapping must also equal the hashed manifest mapping;
+- argument parsing branches into a dedicated formal path before legacy `read_rows()`, `summarize()`, row-based session allocation or any other JSONL row reader is called; legacy helpers are unreachable in formal mode;
+- the data manifest's exact schema-v2 `clips[].usage` and self-describing `clips[].motion_samples = {logical_path, sha256, size_bytes, row_count, schema}` declarations are the sole split authority; logical paths must remain beneath the pack root and exact key/type checks reject coercions, extras, symlinks/reparse points and path escapes;
+- schema-v2 `source_pack.config.sha256` must equal the current `--pack-config` SHA-256, and the config's session/usage mapping must also equal the hashed manifest mapping;
 - a syntactically valid config with a changed role fails rather than reallocating a session;
+- formal output order is the canonical data-manifest clip order. A dedicated opaque helper opens each test source and destination only in binary mode, repeatedly calls `read(chunk_size)` with a fixed positive bound, hashes and copies exactly those bytes, and supports neither text mode nor unbounded reads;
+- test paths fail on text open, `read()` without a positive bound, iteration, `readline`, `splitlines`, decode, `json.loads`, sample/session/class deserialization or physical newline counting. Formal test handling validates only the declared object schema/key/type contract, never row-level JSON;
+- test count authority flows only as `data manifest clips[].motion_samples.row_count -> sum(test clips) -> split manifest outputs.test.row_count -> later comparison/audit`; no code may derive or repair it from test bytes;
 - `qualitative_only` never enters train, val or test;
 - formal split manifest lists every declared session, including zero-row `qualitative_only` sessions, with its authoritative role and input row count;
-- train/val/test session sets are pairwise disjoint and val/test each contain car and person;
-- when pack `include_qualitative=false`, each qualitative-only session is still declared with `input_row_count=0` and `excluded_row_count=0`, and `train_count + val_count + test_count == merged_sample_count`;
-- when pack `include_qualitative=true`, qualitative rows are counted only in `excluded_row_count`, and `train_count + val_count + test_count + excluded_row_count == merged_sample_count`;
-- manifest, merged JSONL and every split JSONL SHA-256 are recorded; output paths are pack-relative logical paths;
+- train/val/test session sets are pairwise disjoint. Val car/person coverage is deferred to Task 6 evaluation and Task 7 selection gates; test class coverage is available only to the granted final-test child;
+- when pack `include_qualitative=false`, each qualitative-only session is still declared with `input_row_count=0` and `excluded_row_count=0`, its row object is not opened, and `train_count + val_count + test_count == merged_samples.row_count` using only manifest-declared counts;
+- when pack `include_qualitative=true`, qualitative rows are counted only in `excluded_row_count`, and `train_count + val_count + test_count + excluded_row_count == merged_samples.row_count`, again without counting physical rows;
+- manifest, merged JSONL and every split JSONL SHA-256/size are recorded; output paths are pack-relative logical paths. The formal split manifest exposes for test only logical path, SHA-256, size, inherited row count, usage and declared schema, with no `summary.test`, class/history/future distribution or other test-derived field;
 - split builds in a sibling staging directory, atomically renames to `splits`, removes staging on failure, and refuses any existing target;
-- `--verify-existing` performs a read-only hash/usage/count audit of an already published split and cannot rewrite files; with paired `--run-id`/`--output-root` it writes only `<output_root>/<run_id>/formal_split_audit/split_audit.json` plus a run envelope;
+- `--verify-existing` performs a read-only hash/size/usage/manifest-count-chain audit of an already published split and cannot rewrite files or count test lines; with paired `--run-id`/`--output-root` it writes only `<output_root>/<run_id>/formal_split_audit/split_audit.json` plus a run envelope;
+- RED fixtures wrap test bytes in a sentinel that allows only bounded binary `read(chunk_size)`, and deliberately set physical LF count different from the manifest `row_count`; build and verification must preserve/report the manifest count, proving that no hidden line counter or parser ran;
 - legacy non-formal calls without `--require-versioned-manifest` remain compatible.
 
 - [ ] **Step 2: Verify RED, implement and verify GREEN**
@@ -333,10 +338,11 @@ git diff --cached --check
 git commit -m "feat: 固化 idsafe 数据划分契约"
 git status --porcelain=v1 --untracked-files=all
 py -3.11 scripts/split_motion_samples.py --input datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/merged_motion_samples.jsonl --output-dir datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/splits --pack-config configs/public_video_v2.yaml --data-manifest datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/manifest.json --require-versioned-manifest
+py -3.11 scripts/split_motion_samples.py --input datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/merged_motion_samples.jsonl --output-dir datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/splits --pack-config configs/public_video_v2.yaml --data-manifest datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/manifest.json --require-versioned-manifest
 py -3.11 scripts/split_motion_samples.py --input datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/merged_motion_samples.jsonl --output-dir datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/splits --pack-config configs/public_video_v2.yaml --data-manifest datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/manifest.json --require-versioned-manifest --verify-existing
 ```
 
-Expected: tracked worktree is clean before publication; the first split command publishes once, the read-only verify command passes, and another publication attempt without `--verify-existing` refuses overwrite.
+Expected: tracked worktree is clean before publication; the first split command publishes once; the second default-build command fails with an explicit refusal to overwrite; the third command succeeds as a read-only verification. Capture file and directory mtimes before verification and require exact equality afterward, zero split staging directories, and zero formal test-row parser/summarizer calls. Do not delete the published split to make a rerun pass.
 
 ---
 
@@ -351,13 +357,19 @@ Expected: tracked worktree is clean before publication; the first split command 
 - Create: `tests/test_idsafe_control_plane.py`
 - Create: `tests/test_compare_motion_packs.py`
 - Create: `configs/idsafe_pack_comparison.yaml`
+- Create: `configs/idsafe_legacy_inventory_lock.yaml`
 
 **Interfaces:**
-- Produces: canonical physical full-pack structural `pack_comparison.json` with train/val derived statistics but test structural inventory only, an independently hashed canonical val-only `selection_pack_view.json` for selection, run envelope and validated state transition. Only the top-level parent publisher may update the comparison index after the child succeeds.
+- Produces: canonical physical full-pack structural `pack_comparison.json` with train/val derived statistics but test structural inventory only, an independently hashed canonical val-only `selection_pack_view.json` for selection, run envelope, and one validated initial lineage state with its exact allowed next state. Only the top-level parent publisher may update the fixed comparison index after the child succeeds; candidate bundle/index publication is not implemented until Task 5.
 
-- [ ] **Step 1: Define the only legal M2 states and transitions**
+- [ ] **Step 1: Separate initial lineage states from real transitions**
 
 ```text
+initial lineage states:
+  equivalent_unbound_retrain_required
+  data_changed_retrain_required
+
+allowed real transitions:
 equivalent_unbound_retrain_required -> candidate_trained_selection_required
 data_changed_retrain_required      -> candidate_trained_selection_required
 candidate_trained_selection_required -> candidate_configs_frozen_selection_required
@@ -367,11 +379,50 @@ candidate_selected -> m2_evidence_complete
 candidate_selected -> candidate_release_blocked_after_frozen_test
 ```
 
-`equivalent_unbound_retrain_required` requires equal merged bytes, all three split bytes and identical session mapping, but an old checkpoint without original input provenance. Any valid data difference produces `data_changed_retrain_required`; equal counts alone never imply equivalence. There is no transition from either final blocked state back to selection within the same test-access cycle.
+Task 4 emits exactly one canonical initial-state object containing `initial_state` and `allowed_next_states: [candidate_trained_selection_required]`. It must contain no `from_state`, `previous_state`, `null`, sentinel genesis state or `None -> state` pseudo-transition. Implement separate `validate_initial_lineage_state(...)` and `validate_transition(from_state, to_state)` paths; RED tests reject treating absence of prior state as a transition. `equivalent_unbound_retrain_required` requires equal merged bytes, all three split bytes and identical session mapping, but an old checkpoint without original input provenance. Any valid data difference produces `data_changed_retrain_required`; equal counts alone never imply equivalence. There is no transition from either final blocked state back to selection within the same test-access cycle.
 
 - [ ] **Step 2: Write failing comparison and state tests**
 
-The physical full-pack comparison covers source config/frames hashes, schema/tracker contract, merged/split hashes and usage/session mapping. For train/val it may additionally compute class/session distribution, short-track ratio, velocity jump, ID-switch proxy and per-clip numeric differences. For test, pre-selection code may only copy manifest-declared logical path, byte SHA-256, size, row count, usage and schema/structure validation. A row-parser sentinel permits the dedicated binary digest helper but fails on text decoding, JSONL iteration or label/sample deserialization for any test path. Test class labels, track lengths, velocities, associations and all numeric quality statistics are absent until the one granted final-test child. The comparison is frozen data-audit evidence only and is never passed to the selector. The same child separately emits `selection_pack_view.json` with `artifact_kind: val_only_selection_view`, full comparison SHA-256 as lineage only, val manifest/session hashes, val class/scene membership and val-only summary fields. It contains no test partition, test session ID, test count, test metric, per-clip test field or `selection_pack_view_sha256` self-field. After writing canonical bytes, the child computes the file SHA-256 and records it in the external `pack_comparison/control_record.json`; canonical lineage decision/evaluation/selection objects copy that externally verified digest. Source frames drift, session usage drift, duplicate sessions, missing fields or NaN/Infinity fail closed. Same inputs produce identical canonical bytes/digest; changing any view byte makes control-record and downstream lineage verification fail.
+Create tracked `configs/idsafe_legacy_inventory_lock.yaml` as the only safe projection of the historical `public_video_v2_bytetrack` pack. It has no timestamp or physical path and contains exact object records `{logical_path, sha256, size_bytes, row_count, schema}` for source config, old pack manifest, merged samples, old split manifest and every aggregate split; split records additionally bind exact `usage`, and an exact `session_usage` mapping covers all ten declared sessions. Freeze these already-verified aggregate values without parsing the old manifests again:
+
+```text
+configs/public_video_v2.yaml
+  size_bytes=4740
+  sha256=aea7c8bb643660aa7a6173ec81b9b1d47095d7c015c9bb07fe2b192f3b392466
+  row_count=1, schema=source_pack_config_yaml_v1
+datasets/motion_samples/public_video_v2_bytetrack/manifest.json
+  size_bytes=37412
+  sha256=c48ed6adc499663e4ed556028066c64d35a6676d51f9e9aba0ecf8079f8e3d2f
+  row_count=1, schema=legacy_motion_pack_manifest_v1
+datasets/motion_samples/public_video_v2_bytetrack/merged_motion_samples.jsonl
+  size_bytes=177400928
+  sha256=9d262495c6355a397c0a1d837ee143c766e031dd9a1c3e451cf391065499b1ef
+  row_count=13662, schema=motion_prediction_samples_jsonl_v1
+datasets/motion_samples/public_video_v2_bytetrack/splits/motion_samples_split_manifest.json
+  size_bytes=2121
+  sha256=e2e83d5bc1ee21ff9ba61971fefb73e2fa48ab9e60d0a4474fce5e6a32670b7f
+  row_count=1, schema=legacy_motion_split_manifest_v1
+datasets/motion_samples/public_video_v2_bytetrack/splits/motion_samples_train.jsonl
+  size_bytes=138353325
+  sha256=ada4d75d0d5e5fd48614330f5aa23e7ced57634644c4bb64811c32a7600528ec
+  row_count=10649, schema=motion_prediction_samples_jsonl_v1, usage=train
+datasets/motion_samples/public_video_v2_bytetrack/splits/motion_samples_val.jsonl
+  size_bytes=12632355
+  sha256=0fe6fb2625ad46f609963588057e0f01a7ac50ef9429e9b13d96a95158a7c51e
+  row_count=975, schema=motion_prediction_samples_jsonl_v1, usage=val
+datasets/motion_samples/public_video_v2_bytetrack/splits/motion_samples_test.jsonl
+  size_bytes=26415248
+  sha256=6e541f09641ab25271ddc5f7ca7687e9536a6bbf3b78aa3788c47933b0df5617
+  row_count=2038, schema=motion_prediction_samples_jsonl_v1, usage=test
+```
+
+The lock's exact session mapping is train = `mixkit_3428_street_people_dusk`, `mixkit_4000_busy_street_fast`, `mixkit_42368_highway_sunny`, `mixkit_4331_traffic_rainy_night`, `mixkit_4332_times_square_rainy_night`; val = `mixkit_42039_night_traffic_car_view`, `mixkit_4401_crosswalk_crowd`; test = `mixkit_2026_dark_tunnel`, `mixkit_4442_times_square_sunny`; qualitative_only = `mixkit_40917_junction_movement`. Any additional legacy object that comparison code opens, including source frames or per-clip objects of any usage, must be declared in this tracked lock before the Task 4 commit; opening an unlisted legacy object fails closed. Only locked train/val objects may be parsed, while every locked test object remains bounded-binary opaque.
+
+The old `manifest.json` and `motion_samples_split_manifest.json` contain previously observed test summaries, so comparison may only fixed-size binary-hash their complete raw bytes against the lock; it must never JSON-parse them or copy any embedded summary. Old test split, old test per-clip samples and old test diagnostics are likewise fully opaque: fixed-size binary SHA-256/size only, with row count and usage copied from the tracked lock. New test objects are equally opaque and take count only from the schema-v2 data-manifest-to-split-manifest chain. For either generation, test “schema validation” means exact safe object-record key/type and declared-schema validation, never row-level validation.
+
+The physical full-pack comparison records `legacy_inventory_lock_sha256` and covers locked source config/frames hashes, schema/tracker contract, merged/split hashes and safe usage/session mapping. For train/val it may additionally compute class/session distribution and other statistics only from already locked train/val objects. For test, pre-selection output contains only logical path, byte SHA-256, size, authoritative row count, usage and declared schema. A row-parser sentinel permits only the dedicated bounded binary digest helper and fails on text decoding, JSONL iteration, newline counting or label/sample deserialization. Test class labels, track lengths, velocities, associations and all numeric quality statistics are absent until the one granted final-test child.
+
+The comparison is frozen data-audit evidence only and is never passed to the selector. The same child separately emits `selection_pack_view.json` with `artifact_kind: val_only_selection_view`, full comparison SHA-256 as lineage only, val manifest/session hashes, val class/scene membership and val-only summary fields. It contains no test partition, test session ID, test count, test metric, per-clip test field or `selection_pack_view_sha256` self-field. After writing canonical bytes, the child computes the file SHA-256 and records it in the external `pack_comparison/control_record.json`; canonical lineage decision/evaluation/selection objects copy that externally verified digest. Source frames drift, session usage drift, duplicate sessions, missing fields or NaN/Infinity fail closed. Same inputs produce identical canonical bytes/digest; changing any view byte makes control-record and downstream lineage verification fail.
 
 Add paired CLI semantics:
 
@@ -379,18 +430,18 @@ Add paired CLI semantics:
 --run-id idsafe_fixture_run --output-root outputs/test_runs
 ```
 
-Both flags together write only `outputs/test_runs/idsafe_fixture_run/pack_comparison/`; either alone fails. RED tests materialize the view digest from exact on-disk bytes, reject a self-hash field and catch one-byte tampering before evaluator/selector use. Output-confinement proves the child cannot update `pack_comparison_index.json` or any other run-root-external path. Separate parent-control-plane tests prove only `pack_comparison_index`, content-addressed `candidate_bundle` and `candidate_index` kinds reach their exact normalized allowlist targets. Candidate publication verifies the run-local sealed envelope/manifest/object lineage, copies into a sibling staging directory, atomically renames to `outputs/idsafe_candidates/sha256/<candidate_bundle_sha256>/`, then updates the index under its own lock; identical bundle/index publication is an idempotent no-op, conflicting bytes fail, and arbitrary/escaped paths are rejected.
+Both flags together write only `outputs/test_runs/idsafe_fixture_run/pack_comparison/`; either alone fails. RED tests materialize the view digest from exact on-disk bytes, reject a self-hash field and catch one-byte tampering before evaluator/selector use. Output-confinement proves the child cannot update `pack_comparison_index.json` or any other run-root-external path. Task 4 parent-control-plane tests cover only fixed `pack_comparison_index` publication plus common per-key lock, atomic-file and canonical target-resolution primitives. The publisher CLI accepts no `--target` or `--target-root`; `--kind pack-comparison-index` internally resolves exactly `outputs/idsafe_pretraining/pack_comparison_index.json`. A pure `candidate_bundle_target(sha256)` resolver may validate a 64-hex digest and derive the fixed content-addressed path for Task 5, but Task 4 does not validate, copy or publish a candidate bundle/index.
 
 - [ ] **Step 3: Implement, verify and commit**
 
 ```powershell
 py -3.11 -m unittest tests.test_idsafe_lineage tests.test_idsafe_control_plane tests.test_compare_motion_packs -v
-git add src/prediction/idsafe_lineage.py src/prediction/idsafe_control_plane.py scripts/compare_motion_packs.py scripts/publish_idsafe_control_record.py tests/test_idsafe_lineage.py tests/test_idsafe_control_plane.py tests/test_compare_motion_packs.py configs/idsafe_pack_comparison.yaml
+git add src/prediction/idsafe_lineage.py src/prediction/idsafe_control_plane.py scripts/compare_motion_packs.py scripts/publish_idsafe_control_record.py tests/test_idsafe_lineage.py tests/test_idsafe_control_plane.py tests/test_compare_motion_packs.py configs/idsafe_pack_comparison.yaml configs/idsafe_legacy_inventory_lock.yaml
 git diff --cached --check
 git commit -m "test: 增加 idsafe 数据版本差异证据"
 ```
 
-Expected: canonical payload is deterministic; run envelope records run ID, UTC times, command and current git state separately.
+Expected: canonical payload is deterministic; run envelope records run ID, UTC times, command and current git state separately. Tests prove legacy manifests and every old/new test object remain opaque, the lock bytes are lineage-bound, no null/genesis transition is accepted, and only comparison-index publication exists at this boundary.
 
 - [ ] **Step 4: Produce the non-authoritative pretraining lineage decision**
 
@@ -400,10 +451,10 @@ $pretrainOutputRoot = "outputs/idsafe_pretraining/runs"
 py -3.11 scripts/compare_motion_packs.py --config configs/idsafe_pack_comparison.yaml --run-id $pretrainRunId --output-root $pretrainOutputRoot
 if ($LASTEXITCODE -ne 0) { throw "pack comparison child failed" }
 $comparisonRecord = "$pretrainOutputRoot/$pretrainRunId/pack_comparison/control_record.json"
-py -3.11 scripts/publish_idsafe_control_record.py --kind pack-comparison-index --source $comparisonRecord --target outputs/idsafe_pretraining/pack_comparison_index.json
+py -3.11 scripts/publish_idsafe_control_record.py --kind pack-comparison-index --source $comparisonRecord
 ```
 
-Expected: child writes immutable structural full-pack comparison plus val-only view inside its run root and exits; only afterward the top-level parent publisher atomically updates `outputs/idsafe_pretraining/pack_comparison_index.json` as a non-authoritative pointer. The decision is exactly one of `equivalent_unbound_retrain_required` or `data_changed_retrain_required`. Test contributes only manifest/byte-level structural identity; no test row is opened and no test-derived statistic exists before selection freeze.
+Expected: child writes immutable structural full-pack comparison plus val-only view inside its run root and exits; only afterward the top-level parent publisher atomically updates its internally fixed `outputs/idsafe_pretraining/pack_comparison_index.json` as a non-authoritative pointer. The initial state is exactly one of `equivalent_unbound_retrain_required` or `data_changed_retrain_required`, with only `candidate_trained_selection_required` declared as its next state and no pseudo-transition. Test contributes only lock/manifest/byte-level structural identity; no old manifest/split summary or test row is parsed and no test-derived statistic exists before selection freeze.
 
 ---
 
@@ -412,11 +463,15 @@ Expected: child writes immutable structural full-pack comparison plus val-only v
 **Files:**
 - Modify: `scripts/train_motion_predictor.py`
 - Modify: `src/prediction/idsafe_lineage.py`
+- Modify: `src/prediction/idsafe_control_plane.py`
+- Modify: `scripts/publish_idsafe_control_record.py`
 - Create: `tests/test_training_provenance.py`
+- Modify: `tests/test_idsafe_control_plane.py`
 - Modify: `configs/target_domain_finetune_public_v2_bytetrack_idsafe_v2.yaml`
 
 **Interfaces:**
-- Produces: immutable `input_provenance.json`, `candidate_bundle_manifest.json`, embedded checkpoint provenance and state `candidate_trained_selection_required`.
+- Consumes: Task 4's validated initial lineage state, never a null/genesis pseudo-transition.
+- Produces: immutable `input_provenance.json`, `candidate_bundle_manifest.json`, embedded checkpoint provenance, the first real transition from the exact Task 4 initial state to `candidate_trained_selection_required`, and parent-only fixed-target candidate bundle/index publication.
 
 - [ ] **Step 1: Write failing provenance tests**
 
@@ -434,24 +489,24 @@ Tests monkeypatch test-file opening and require zero test reads. Hash/session mi
 
 - [ ] **Step 2: Add formal CLI behavior**
 
-Formal training accepts paired `--run-id`/`--output-root`, `--lineage-decision` and `--require-clean-source`. It verifies and pins the Task 4 decision before training, then exclusively owns `<output_root>/<run_id>/candidate/`; optimizer staging, checkpoints, provenance, terminal bundle and external `sealed_bundle_envelope.json`/`control_record.json` all remain below that component. `input_provenance.json` is written once before optimizer creation and never modified. `best.pt` and `last.pt` embed identical `training_provenance` and `input_provenance_sha256`; after computing best-checkpoint SHA-256, training derives checkpoint ID with `f"public_v2_bytetrack_idsafe_v2_{best_sha256[:12]}"`. `candidate_bundle_manifest.json` records best SHA and complete input lineage but must not contain `candidate_bundle_sha256`.
+Formal training accepts paired `--run-id`/`--output-root`, `--lineage-decision` and `--require-clean-source`. It verifies and pins the Task 4 initial-state object before training, requires `allowed_next_states == [candidate_trained_selection_required]`, and records the first real transition `{from_state: <Task 4 initial_state>, to_state: candidate_trained_selection_required}`; null, absent, genesis or any alternate source/target fails before optimizer creation. It then exclusively owns `<output_root>/<run_id>/candidate/`; optimizer staging, checkpoints, provenance, terminal bundle and external `sealed_bundle_envelope.json`/`control_record.json` all remain below that component. `input_provenance.json` is written once before optimizer creation and never modified. `best.pt` and `last.pt` embed identical `training_provenance` and `input_provenance_sha256`; after computing best-checkpoint SHA-256, training derives checkpoint ID with `f"public_v2_bytetrack_idsafe_v2_{best_sha256[:12]}"`. `candidate_bundle_manifest.json` records best SHA, complete input lineage and that real transition but must not contain `candidate_bundle_sha256`.
 
 Define `candidate_bundle_digest_v1` as SHA-256 over one canonical digest payload containing: `schema_version`, canonical `candidate_bundle_manifest.json` file SHA-256, and the fixed object records for `candidate_bundle_manifest.json`, `input_provenance.json`, `best.pt` and `last.pt`, each as `{logical_path, sha256, size_bytes}` sorted by logical POSIX path. The manifest payload and object records contain no bundle digest. External `sealed_bundle_envelope.json` stores this digest payload plus `candidate_bundle_sha256 = sha256(canonical(digest_payload))`; its digest field is therefore not in its own preimage. The control record stores sealed-envelope SHA-256 and candidate bundle digest. The child never writes `outputs/idsafe_candidates/sha256/` or global `candidate_index.json`.
 
-After the child exits 0, the top-level parent passes only the run-local control record to `IdsafeControlPlane.publish_candidate()`. While holding the bundle-digest lock, the parent reopens the envelope and every fixed object, recomputes the canonical digest preimage, verifies hashes/lineage, copies identical bytes into a sibling staging directory and atomically renames it to allowlisted `outputs/idsafe_candidates/sha256/<candidate_bundle_sha256>/`; it then holds the index lock and atomically publishes `candidate_index.json` pointing to that canonical directory/digest. Existing identical bundle/index bytes are an idempotent no-op; a one-byte object/manifest/envelope mutation, existing same-digest directory with different bytes, conflicting index or path escape fails closed. If index publication fails after bundle publication, the verified content-addressed bundle may remain as an unreferenced immutable object and a retry is safe.
+Task 5 now extends the Task 4 common control-plane primitives with candidate-specific validation and publication tests. After the child exits 0, the top-level parent passes only the run-local control record to `IdsafeControlPlane.publish_candidate()`. While holding the bundle-digest lock, the parent reopens the envelope and every fixed object, recomputes the canonical digest preimage, verifies hashes/lineage, copies identical bytes into a sibling staging directory and atomically renames it to the internally resolved allowlisted `outputs/idsafe_candidates/sha256/<candidate_bundle_sha256>/`; it then holds the index lock and atomically publishes the internally fixed `outputs/idsafe_candidates/candidate_index.json` pointing to that canonical directory/digest. Neither API nor CLI accepts an arbitrary target/root. Existing identical bundle/index bytes are an idempotent no-op; a one-byte object/manifest/envelope mutation, existing same-digest directory with different bytes, conflicting index or path escape fails closed. If index publication fails after bundle publication, the verified content-addressed bundle may remain as an unreferenced immutable object and a retry is safe.
 
 - [ ] **Step 3: Verify RED, implement and verify GREEN**
 
 ```powershell
-py -3.11 -m unittest tests.test_training_provenance -v
+py -3.11 -m unittest tests.test_training_provenance tests.test_idsafe_control_plane -v
 ```
 
-Expected after implementation: tiny formal training proves checkpoint/provenance hashes and materializes `candidate_bundle_digest_v1` from on-disk fixed objects without self-reference; manifest self-hash injection and one-byte tampering fail. Child output-confinement rejects canonical-root writes; parent publication tests cover exact allowlist, locks, atomic rename, idempotent same bytes, conflicting bytes and candidate bundle/envelope/index lineage; test-open sentinel remains zero.
+Expected after implementation: tiny formal training proves checkpoint/provenance hashes, the first real initial-to-trained transition and `candidate_bundle_digest_v1` from on-disk fixed objects without self-reference; null/genesis state, manifest self-hash injection and one-byte tampering fail. Child output-confinement rejects canonical-root writes; Task 5 parent-publication tests cover fixed candidate targets, locks, atomic rename, idempotent same bytes, conflicting bytes and candidate bundle/envelope/index lineage, while CLI/API tests reject arbitrary target arguments; test-open sentinel remains zero.
 
 - [ ] **Step 4: Commit training implementation before the real run**
 
 ```powershell
-git add scripts/train_motion_predictor.py src/prediction/idsafe_lineage.py tests/test_training_provenance.py configs/target_domain_finetune_public_v2_bytetrack_idsafe_v2.yaml
+git add scripts/train_motion_predictor.py src/prediction/idsafe_lineage.py src/prediction/idsafe_control_plane.py scripts/publish_idsafe_control_record.py tests/test_training_provenance.py tests/test_idsafe_control_plane.py configs/target_domain_finetune_public_v2_bytetrack_idsafe_v2.yaml
 git diff --cached --check
 git commit -m "feat: 绑定训练输入与 checkpoint provenance"
 git status --porcelain=v1 --untracked-files=all
@@ -469,10 +524,10 @@ $trainOutputRoot = "outputs/idsafe_candidate_runs"
 py -3.11 scripts/train_motion_predictor.py --config configs/target_domain_finetune_public_v2_bytetrack_idsafe_v2.yaml --reinit-schedule --lineage-decision $lineageDecision --run-id $trainRunId --output-root $trainOutputRoot --require-clean-source
 if ($LASTEXITCODE -ne 0) { throw "candidate training child failed" }
 $candidateRecord = "$trainOutputRoot/$trainRunId/candidate/control_record.json"
-py -3.11 scripts/publish_idsafe_control_record.py --kind candidate-publication --source $candidateRecord --target-root outputs/idsafe_candidates
+py -3.11 scripts/publish_idsafe_control_record.py --kind candidate-publication --source $candidateRecord
 ```
 
-Expected: child writes only `$trainOutputRoot/$trainRunId/candidate/`. Parent publication creates/verifies the immutable content-addressed bundle, then creates/updates `outputs/idsafe_candidates/candidate_index.json`. The bundle manifest preserves Task 4 retrain reason, checkpoint/input lineage and state `candidate_trained_selection_required`, explicitly without `candidate_bundle_sha256`; the external sealed envelope, control record, content-addressed directory and candidate index preserve the materialized bundle digest. No test row was observed. Later gates resolve and verify the canonical bundle itself, never trust the pointer.
+Expected: child writes only `$trainOutputRoot/$trainRunId/candidate/`. Parent publication derives both candidate targets internally, creates/verifies the immutable content-addressed bundle, then creates/updates the fixed `outputs/idsafe_candidates/candidate_index.json`. The bundle manifest preserves Task 4 initial retrain reason, the first real transition, checkpoint/input lineage and state `candidate_trained_selection_required`, explicitly without `candidate_bundle_sha256`; the external sealed envelope, control record, content-addressed directory and candidate index preserve the materialized bundle digest. No test row was observed. Later gates resolve and verify the canonical bundle itself, never trust the pointer.
 
 ---
 
@@ -688,7 +743,7 @@ Expected: schema implementation is committed; no unresolved candidate placeholde
 The orchestrator creates the run root with exclusive semantics and executes sequentially:
 
 1. clean-revision preflight and environment capture, including Python/Torch/NumPy/Ultralytics/lap; record starting HEAD and empty dirty-content hash;
-2. physical full-pack structural comparison (train/val derived statistics, test hash/size/count/usage/schema only with a no-row-parser sentinel), independent canonical val-only selection view, plus `split_motion_samples.py --verify-existing --run-id $runId --output-root $outputRoot`, producing `formal_split_audit/split_audit.json` from the published split without rewriting or parsing test rows;
+2. physical full-pack structural comparison (train/val derived statistics; old test count only from the tracked legacy inventory lock; new test count only from the schema-v2 data-manifest-to-split-manifest chain), independent canonical val-only selection view, plus `split_motion_samples.py --verify-existing --run-id $runId --output-root $outputRoot`, producing `formal_split_audit/split_audit.json` from the published split without rewriting or parsing test rows. Both comparison and split audit recompute test SHA-256/size only through fixed-positive-size binary reads, verify the inherited structural count without counting LF, and expose only logical path/hash/size/count/usage/declared schema;
 3. complete selection-phase idsafe evaluation from the val-only view: baseline, val overall/class/scene and matched-retention uncertainty, using exact committed candidate-bound config bytes;
 4. val-only selector consuming only that view, followed by a frozen selection decision;
 5. registry audit against the freshly reproduced evaluation/selection hashes;
@@ -700,7 +755,7 @@ The orchestrator creates the run root with exclusive semantics and executes sequ
 11. M2 acceptance over the same run;
 12. end-of-run check that HEAD equals starting HEAD and the dirty-content hash is still the canonical empty-list hash.
 
-Every child receives the identical `--run-id` and `--output-root`. The parent records full argv, start/end, exit code, stdout/stderr artifact and expected output hash. No child may consume a report whose run ID, current git revision, data/config/view hashes or candidate lineage differs. Child output confinement has no path exception; only the parent-held `IdsafeControlPlane` capability can write normalized allowlisted records. The pre-selection full-pack comparison is structural for test and never opens its rows or reaches selector input; all test-derived statistics exist only in the post-freeze granted final-test component.
+Every child receives the identical `--run-id` and `--output-root`. The parent records full argv, start/end, exit code, stdout/stderr artifact and expected output hash. No child may consume a report whose run ID, current git revision, data/config/view hashes or candidate lineage differs. Child output confinement has no path exception; only the parent-held `IdsafeControlPlane` capability can write normalized allowlisted records. The pre-selection full-pack comparison and formal split audit may open test objects only with their bounded binary digest/copy helper; selector/evaluator-facing children receive no test path and therefore do not even binary-hash test. All test-derived statistics exist only in the post-freeze granted final-test component.
 
 Extend `smoke_test_pipeline.py` and `health_check.py` with paired `--run-id`/`--output-root` plus `--no-publish-latest`. In formal/isolated mode smoke exclusively owns `<output_root>/<run_id>/smoke/`, returns its report path to health, and must not read, write, copy or update `outputs/smoke_tests/latest_frames.jsonl`, `latest_predictions.jsonl`, any fixed diagnostics report or any `latest*` pointer. Health passes the same run pair and no-publish flag to smoke, records the exact run-local report hash under its own component, and fails if smoke reports any path outside the run root. Legacy calls remain compatible only outside formal/isolated mode.
 
@@ -721,7 +776,7 @@ RED tests additionally prove all of the following before implementation:
 - selection staging seal succeeds only on the clean Commit A revision, rejects a dirty/revision-mixed child or missing external view digest, and makes every later append fail; separate fixture IDs prove Commit B core and authority cannot reuse that context;
 - concurrent parents serialize on the per-key lock; identical comparison/candidate bundle/index publication is idempotent, conflicting publication fails, and any pre-existing test ledger makes a second final-test access fail before the child starts;
 - a failed or crashed final-test child leaves the parent reservation consumed, and the ledger is never deleted to enable a retry;
-- sentinels prove comparison/split/selection stages may binary-hash but never decode/iterate/deserialize test JSONL rows, while the granted final-test child alone produces both deferred test-data statistics and regression hashes before the parent finalizes the consumed ledger;
+- opaque-file sentinels allow comparison and formal split only `open("rb")` plus fixed positive `read(chunk_size)` calls and fail on text mode, unbounded read, iteration, `readline`, `splitlines`, decode, `json.loads`, deserialization or newline counting; selector/evaluator stages receive no test path. The fixture deliberately makes physical test LF count differ from the authoritative manifest count while keeping SHA-256/size and the data-manifest -> split-manifest -> comparison/audit count chain consistent, and every pre-selection artifact must report the inherited count. The granted final-test child alone may decode once and produces both deferred test-data statistics and regression hashes before the parent finalizes the consumed ledger;
 - the preflight fixture whose HEAD already contains both `67297da` and `65c7a64` runs read-only ancestry/hash/path/unit/static verification, never invokes `git commit`, and therefore cannot fail with `nothing to commit`;
 - performance children are sequential and health consumes existing same-run reports without rerunning final test or serving/stability.
 
@@ -933,20 +988,21 @@ The authoritative `run_manifest.json` is the M2 result. Do not update README, re
 
 ## Plan Self-Review Checklist
 
-- **No test leakage:** Tasks 3 and 5 keep training blind to test; Task 4 limits pre-selection test handling to byte/hash/count/usage/schema inventory with a no-row-parser sentinel; Tasks 6 and 7 enforce an independently hashed val-only selection view and reject full-report/test fields. Task 11's granted final-test child is the first and only test-row decode/iteration after selection freeze and emits both deferred data audit and regression evidence under one consumed ledger.
+- **No test leakage:** Task 3 branches into formal mode before every legacy row reader/summarizer, allocates from per-clip manifest objects, and permits test only through bounded binary hash/copy; test count flows from data manifest to split manifest and later structural audits rather than physical line counting. Task 5 keeps training blind to test; Tasks 6 and 7 enforce an independently hashed val-only selection view and reject full-report/test fields. Task 11's granted final-test child is the first and only test-row decode/iteration after selection freeze and emits both deferred data audit and regression evidence under one consumed ledger.
+- **Legacy opacity:** Task 4 binds the historical pack to tracked `idsafe_legacy_inventory_lock.yaml`; old pack/split manifests and old test split/samples/diagnostics are raw-byte opaque and never parsed or copied as summary evidence. Only locked train/val objects may be parsed.
 - **Regression disclosure:** historical test-serving clips are always `regression_not_sealed_holdout`; a test-driven candidate change requires a new holdout.
 - **Same-run proof:** Task 9 includes structural full-pack audit, val-only selection view, split audit, idsafe evaluation, selection, registry, one-grant final-test data audit/regression pair, serving, both stability gates, health and acceptance; every child receives the same `run_id/output_root` and writes only its component.
 - **Immutable lineage:** pack and split publish once; training child seals a run-local bundle and parent atomically publishes identical bytes to the allowlisted content-addressed root. Candidate bundle/full comparison/view/evaluation/selection hashes are reproduced or cross-validated in authority and matched to registry rather than copied from an old manifest.
 - **Training provenance:** git revision/dirty content hash, Python/Torch/key dependency versions, raw CLI, raw config hash, canonical effective config and reinit semantics are mandatory.
-- **State consistency:** `data_changed_retrain_required` and `equivalent_unbound_retrain_required` feed `candidate_configs_frozen_selection_required` before selection, with no post-test reselection transition.
+- **State consistency:** Task 4 emits `data_changed_retrain_required` or `equivalent_unbound_retrain_required` as an initial state with one allowed next state, never a null/genesis pseudo-transition. Task 5 records the first real transition to `candidate_trained_selection_required`, which then feeds `candidate_configs_frozen_selection_required` before selection; there is no post-test reselection transition.
 - **Registry closure:** full comparison/view plus `input_provenance_sha256`, `evaluation_manifest_sha256` and `selection_decision_sha256` are structural and cross-validated; valid-but-mismatched counterexamples are tested.
 - **No fallback:** new profile and every formal runner config pin one expected checkpoint ID and set fallback false.
 - **Atomic logical paths:** staging paths never enter canonical manifests; pack/split publication refuses overwrite and uses pack-relative logical paths.
-- **Formal split authority:** hashed data-manifest usage is authoritative; pack config SHA/content is an independent cross-check.
+- **Formal split authority:** hashed data-manifest usage and per-clip object declarations are authoritative; pack config SHA/content is an independent cross-check. Test row count is inherited through the manifest chain and never derived from physical bytes.
 - **Byte-stable configs:** Task 10 Commit A freezes candidate-bound config bytes before staging; registry finalizer cannot modify them; authority verifies the same raw/effective config SHA-256 before execution.
-- **Parent-only control plane:** formal children never leave run root; locked parent publication alone may publish an exact content-addressed candidate bundle, update comparison/candidate indexes or reserve/finalize the one-access test ledger. Same bundle/index bytes are idempotent, conflicts fail, and a second test access always fails.
+- **Parent-only control plane:** formal children never leave run root and no publisher accepts an arbitrary target. Task 4 parent publication can update only the internally fixed comparison index; Task 5 adds fixed content-addressed candidate bundle/index publication; authority parent alone reserves/finalizes the one-access test ledger. Same bundle/index bytes are idempotent, conflicts fail, and a second test access always fails.
 - **Isolated smoke:** formal/isolated health forwards the shared run pair to smoke; smoke/health artifacts remain run-local and never mutate legacy `outputs/smoke_tests/latest_*` or fixed diagnostics.
 - **Clean authority:** Task 0 verifies already-completed M1 without a commit; Task 10 has an explicit clean Commit A/staging/Commit B sequence; Task 11 runs authority on the final clean revision and makes no later tracked commit.
 - **Independent audit output:** registry audit is a child artifact inside the M2 run directory.
 - **Dependency and slice disclosure:** CPython 3.11 plus `constraints/idsafe_v2.txt` pins Ultralytics 8.4.37 and lap 0.5.13 while historical requirements retain floor 0.5.12; fixed `mixed_traffic` derivation, membership hash, duplicate groups and overlap matrix are explicit.
-- **Historical immutability:** old data, configs, profiles, checkpoints and reports are neither modified nor overwritten.
+- **Historical immutability:** old data, configs, profiles, checkpoints and reports are neither modified nor overwritten; the tracked legacy inventory lock verifies their exact raw bytes without importing old test summaries into new evidence.
