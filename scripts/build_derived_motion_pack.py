@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -17,6 +18,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Sequence
+from urllib.parse import urlsplit
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -317,10 +319,60 @@ def _validate_portable_payload(
             continue
         forbidden.extend((raw.casefold(), raw.replace("\\", "/").casefold()))
 
+    def valid_url_hostname(hostname: str | None) -> bool:
+        if not hostname:
+            return False
+        try:
+            ipaddress.ip_address(hostname)
+            return True
+        except ValueError:
+            pass
+        candidate = hostname[:-1] if hostname.endswith(".") else hostname
+        if not candidate:
+            return False
+        try:
+            encoded = candidate.encode("idna").decode("ascii")
+        except UnicodeError:
+            return False
+        if len(encoded) > 253:
+            return False
+        return all(
+            len(label) <= 63
+            and re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?", label)
+            for label in encoded.split(".")
+        )
+
     def validate_text(value: str, current: str, *, kind: str) -> None:
         normalized = value.replace("\\", "/")
         folded = value.casefold()
         normalized_folded = normalized.casefold()
+        scheme_match = re.match(
+            r"^[\x00-\x20\s]*([A-Za-z][A-Za-z0-9+.-]*):",
+            value,
+        )
+        scheme = scheme_match.group(1).casefold() if scheme_match else ""
+        parsed = None
+        valid_remote_url = False
+        if scheme in {"http", "https"}:
+            try:
+                parsed = urlsplit(value)
+                hostname = parsed.hostname
+                parsed.port
+            except ValueError:
+                hostname = None
+            valid_remote_url = bool(
+                parsed is not None
+                and parsed.scheme.casefold() == scheme
+                and parsed.netloc
+                and valid_url_hostname(hostname)
+                and value == value.strip()
+                and not any(
+                    character.isspace()
+                    or ord(character) < 32
+                    or 0x7F <= ord(character) <= 0x9F
+                    for character in value
+                )
+            )
         embedded_drive = re.search(
             r"(?<![A-Za-z0-9])[A-Za-z]:(?:[\\/]|[^\s/\\:]+)",
             value,
@@ -332,11 +384,13 @@ def _validate_portable_payload(
         embedded_unc = re.search(r"(?<!:)//[^/]", normalized)
         looks_host_path = bool(
             "\\" in value
-            or folded.startswith("file://")
-            or embedded_drive
-            or embedded_posix
-            or embedded_unc
+            or scheme == "file"
             or ".staging-" in folded
+            or (scheme in {"http", "https"} and not valid_remote_url)
+            or (
+                not valid_remote_url
+                and (embedded_drive or embedded_posix or embedded_unc)
+            )
         )
         contains_physical = any(
             candidate and (candidate in folded or candidate in normalized_folded)
@@ -472,7 +526,7 @@ def _require_exact_session_closure(
 def _read_jsonl_rows_from_bytes(raw: bytes, path: Path) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     text = raw.decode("utf-8-sig")
-    for line_number, line in enumerate(text.splitlines(), start=1):
+    for line_number, line in enumerate(re.split(r"\r\n|\n|\r", text), start=1):
         if not line.strip():
             continue
         value = json.loads(line)
@@ -997,6 +1051,7 @@ def _build_formal_clip_v2(
 
     source_bytes = input_snapshot[source_frames]
     source_rows = _read_jsonl_rows_from_bytes(source_bytes, source_frames)
+    _require_exact_session_closure(source_rows, session_id, label="frame")
     frame_rows = _write_canonical_jsonl(
         frames_path,
         source_rows,
@@ -1004,6 +1059,7 @@ def _build_formal_clip_v2(
         forbidden_physical_paths=forbidden_paths,
     )
     _frames, sample_rows = _build_samples_for_formal_clip(frames_path, params)
+    _require_exact_session_closure(sample_rows, session_id, label="sample")
     sample_count = _write_canonical_jsonl(
         samples_path,
         sample_rows,

@@ -411,6 +411,55 @@ class BuildDerivedMotionPackTest(unittest.TestCase):
             ):
                 build_pack_module._sample_sort_key(row)
 
+    def test_jsonl_reader_preserves_unicode_line_separators_and_roundtrips(self) -> None:
+        row = {
+            "session_id": "session",
+            "metadata": "next\u0085line\u2028paragraph\u2029end",
+        }
+        encoded = build_pack_module._canonical_jsonl_bytes(
+            [row],
+            sort_key=lambda _row: (),
+        )
+
+        self.assertEqual(encoded.count(b"\n"), 1)
+        decoded = build_pack_module._read_jsonl_rows_from_bytes(
+            encoded,
+            Path("unicode-separators.jsonl"),
+        )
+        self.assertEqual(decoded, [row])
+        self.assertEqual(
+            build_pack_module._read_jsonl_rows_from_bytes(
+                encoded[:-1] + b"\r\n",
+                Path("unicode-separators-crlf.jsonl"),
+            ),
+            [row],
+        )
+        self.assertEqual(
+            build_pack_module._canonical_jsonl_bytes(
+                decoded,
+                sort_key=lambda _row: (),
+            ),
+            encoded,
+        )
+
+    def test_jsonl_reader_accepts_ascii_cr_only_record_delimiters(self) -> None:
+        rows = [
+            {"session_id": "session", "frame_index": 0},
+            {"session_id": "session", "frame_index": 1},
+        ]
+        encoded = build_pack_module._canonical_jsonl_bytes(
+            rows,
+            sort_key=lambda row: (row["frame_index"],),
+        )
+
+        self.assertEqual(
+            build_pack_module._read_jsonl_rows_from_bytes(
+                encoded.replace(b"\n", b"\r"),
+                Path("cr-only.jsonl"),
+            ),
+            rows,
+        )
+
     def test_formal_pack_records_actual_contract_in_pack_and_each_clip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             actual = get_byte_track_contract()
@@ -933,6 +982,68 @@ class BuildDerivedMotionPackTest(unittest.TestCase):
                 staging_probe.assert_not_called()
                 statistics_probe.assert_not_called()
                 self.assertFalse(target.exists())
+
+    def test_formal_build_rejects_source_frame_session_mismatch_before_artifact_writes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config, _, source_root, target = _write_formal_pack_fixture(Path(tmp))
+            source_frames = source_root / "clips" / "clip_train" / "frames.jsonl"
+            rows = [json.loads(line) for line in source_frames.read_bytes().splitlines() if line]
+            rows[0]["session_id"] = "other_session"
+            source_frames.write_bytes(
+                b"".join(
+                    json.dumps(row, ensure_ascii=False).encode("utf-8") + b"\n"
+                    for row in rows
+                )
+            )
+
+            with (
+                patch.object(
+                    build_pack_module,
+                    "_write_canonical_jsonl",
+                    side_effect=_SentinelCalled("artifact write"),
+                ) as write_probe,
+                patch.object(
+                    build_pack_module,
+                    "_build_samples_for_formal_clip",
+                    side_effect=_SentinelCalled("tracker"),
+                ) as tracker_probe,
+            ):
+                with self.assertRaisesRegex(ValueError, "frame session mismatch"):
+                    build_derived_pack(config)
+
+            write_probe.assert_not_called()
+            tracker_probe.assert_not_called()
+            self.assertFalse(target.exists())
+            self.assertEqual(list(target.parent.glob(f".{target.name}.staging-*")), [])
+
+    def test_formal_build_rejects_generated_sample_session_mismatch_before_publication(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config, _, _, target = _write_formal_pack_fixture(Path(tmp))
+            original_write = build_pack_module._write_canonical_jsonl
+
+            def fail_on_sample_write(path: Path, *args: object, **kwargs: object) -> int:
+                if Path(path).name == "motion_samples.jsonl":
+                    raise _SentinelCalled("sample artifact write")
+                return original_write(path, *args, **kwargs)
+
+            with (
+                patch.object(
+                    build_pack_module,
+                    "_build_samples_for_formal_clip",
+                    return_value=([], [{"session_id": "other_session"}]),
+                ),
+                patch.object(
+                    build_pack_module,
+                    "_write_canonical_jsonl",
+                    side_effect=fail_on_sample_write,
+                ) as write_probe,
+            ):
+                with self.assertRaisesRegex(ValueError, "sample session mismatch"):
+                    build_derived_pack(config)
+
+            self.assertGreaterEqual(write_probe.call_count, 1)
+            self.assertFalse(target.exists())
+            self.assertEqual(list(target.parent.glob(f".{target.name}.staging-*")), [])
 
     def test_formal_rejects_yaml_changed_between_parse_and_first_snapshot(self) -> None:
         for changed_input in ("recipe", "source_config"):
@@ -1457,11 +1568,63 @@ class BuildDerivedMotionPackTest(unittest.TestCase):
                 )
 
     def test_recursive_portable_payload_guard_allows_https_urls_in_keys_and_values(self) -> None:
-        url = "https://example.test/source/video?id=42"
-        build_pack_module._validate_portable_payload(
-            {"source_page": url, "nested": {url: "safe"}},
-            forbidden_physical_paths=(),
+        urls = (
+            "https://example.test/source/video?id=42",
+            "https://example.test/assets/clip.mp4?next=/home/user",
+            "https://example.test/watch?asset=C:/media/clip.mp4#section=/docs/start",
+            "http://example.test/redirect?next=http://other.test/a/b",
+            "https://user:pass@example.test:8443/a?mirror=//server/share",
         )
+        for url in urls:
+            with self.subTest(url=url):
+                build_pack_module._validate_portable_payload(
+                    {url: {"source_page": url}},
+                    forbidden_physical_paths=(),
+                )
+
+    def test_recursive_portable_payload_guard_rejects_unsafe_or_malformed_urls(self) -> None:
+        unsafe_urls = (
+            r"https://example.test/path\host",
+            "https://example.test/.idsafe_v2.staging-deadbeef/file",
+            "file:///home/user/file.json",
+            "https:///home/user/file.json",
+            "http:/redirect/path",
+            "https://",
+            "https://user@/path",
+            " https://example.test/path",
+            "https://example.test/path ",
+            "https://bad host.test/path",
+            "https://-bad.example.test/path",
+            "https://example.test:not-a-port/path",
+            "https://[not-an-ip]/path",
+            "\x00https://example.test/path",
+            "https://example.test/\x7fasset",
+            " file://server/share",
+        )
+        for url in unsafe_urls:
+            for location in ("key", "value"):
+                payload = {url: "safe"} if location == "key" else {"source_page": url}
+                with self.subTest(url=url, location=location), self.assertRaisesRegex(
+                    ValueError,
+                    "portable|path|URL|url",
+                ):
+                    build_pack_module._validate_portable_payload(
+                        payload,
+                        forbidden_physical_paths=(),
+                    )
+
+    def test_recursive_portable_payload_guard_never_exempts_forbidden_path_in_url(self) -> None:
+        url = "https://example.test/watch?asset=C:/secret/media/clip.mp4"
+        for location in ("key", "value"):
+            payload = {url: "safe"} if location == "key" else {"source_page": url}
+            with self.subTest(location=location), self.assertRaisesRegex(
+                ValueError,
+                "portable|path",
+            ):
+                build_pack_module._validate_portable_payload(
+                    payload,
+                    forbidden_physical_paths=(r"C:\secret",),
+                )
 
     def test_recursive_portable_payload_guard_rejects_non_string_keys_with_location(self) -> None:
         cases = (
