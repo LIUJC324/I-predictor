@@ -5,9 +5,15 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from scripts import build_derived_motion_pack as build_pack_module
 from scripts.build_derived_motion_pack import build_derived_pack
 from src.data.structures import DetectionObservation, FrameDetections
+from src.tracking.byte_track import get_byte_track_contract
+
+
+_MISSING = object()
 
 
 def _write_frames(path: Path, session_id: str, count: int = 12) -> None:
@@ -36,7 +42,166 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _write_pack_fixture(
+    root: Path,
+    *,
+    expected_tracker_contract: object = _MISSING,
+    tracker_type: str = "byte_track",
+    clip_overrides: dict[str, object] | None = None,
+) -> tuple[Path, Path]:
+    source_root = root / "public_video_v2"
+    output_root = root / "derived"
+    session_id = "clip_train"
+    _write_frames(source_root / "clips" / session_id / "frames.jsonl", session_id)
+    clip: dict[str, object] = {
+        "id": session_id,
+        "usage": "train",
+        "scene_tags": ["day", "vehicle"],
+        "source_page": "https://example.test/video",
+    }
+    clip.update(clip_overrides or {})
+    source_config = root / "source.yaml"
+    source_config.write_text(
+        json.dumps(
+            {
+                "pack": {
+                    "name": "public_video_v2",
+                    "output_root": str(source_root),
+                    "history_size": 3,
+                    "future_steps": 2,
+                    "confidence_threshold": 0.1,
+                    "max_bbox_area_ratio": 1.0,
+                    "min_track_age": 1,
+                    "max_velocity_delta_norm": 0.0,
+                },
+                "clips": [clip],
+            }
+        ),
+        encoding="utf-8",
+    )
+    derived_pack: dict[str, object] = {
+        "name": "derived",
+        "source_pack_config": str(source_config),
+        "source_root": str(source_root),
+        "output_root": str(output_root),
+        "tracker_type": tracker_type,
+        "byte_track_frame_rate": 30,
+        "byte_track_buffer": 30,
+    }
+    if expected_tracker_contract is not _MISSING:
+        derived_pack["expected_tracker_contract"] = expected_tracker_contract
+    derived_config = root / "derived.yaml"
+    derived_config.write_text(
+        json.dumps({"derived_pack": derived_pack}),
+        encoding="utf-8",
+    )
+    return derived_config, output_root
+
+
 class BuildDerivedMotionPackTest(unittest.TestCase):
+    def test_formal_pack_records_actual_contract_in_pack_and_each_clip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            actual = get_byte_track_contract()
+            derived_config, _ = _write_pack_fixture(
+                Path(tmp),
+                expected_tracker_contract=actual,
+            )
+
+            manifest = build_derived_pack(derived_config)
+
+            self.assertIn("tracker_contract", manifest["pack"])
+            self.assertIn("tracker_contract", manifest["clips"][0])
+            self.assertEqual(manifest["pack"]["tracker_contract"], actual)
+            self.assertEqual(manifest["clips"][0]["tracker_contract"], actual)
+
+    def test_formal_contract_requires_exact_key_set(self) -> None:
+        actual = get_byte_track_contract()
+        variants = {
+            "missing": {key: value for key, value in actual.items() if key != "assignment_package"},
+            "extra": {**actual, "unexpected": "value"},
+        }
+        for label, expected in variants.items():
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                derived_config, output_root = _write_pack_fixture(
+                    Path(tmp),
+                    expected_tracker_contract=expected,
+                )
+                with self.assertRaisesRegex(ValueError, "key set"):
+                    build_derived_pack(derived_config)
+                self.assertFalse(output_root.exists())
+
+    def test_formal_contract_rejects_equal_looking_value_with_different_type(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            expected = get_byte_track_contract()
+            expected["byte_track_instance_scoped_ids"] = 1
+            derived_config, output_root = _write_pack_fixture(
+                Path(tmp),
+                expected_tracker_contract=expected,
+            )
+
+            with self.assertRaisesRegex(ValueError, "type mismatch"):
+                build_derived_pack(derived_config)
+            self.assertFalse(output_root.exists())
+
+    def test_formal_contract_rejects_exact_value_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            expected = get_byte_track_contract()
+            expected["backend_package_version"] = "0.0.0"
+            derived_config, output_root = _write_pack_fixture(
+                Path(tmp),
+                expected_tracker_contract=expected,
+            )
+
+            with self.assertRaisesRegex(ValueError, "value mismatch"):
+                build_derived_pack(derived_config)
+            self.assertFalse(output_root.exists())
+
+    def test_formal_pack_requires_top_level_byte_track_dispatch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            derived_config, output_root = _write_pack_fixture(
+                Path(tmp),
+                expected_tracker_contract=get_byte_track_contract(),
+                tracker_type="simple_iou",
+            )
+
+            with self.assertRaisesRegex(ValueError, "top-level tracker_type.*byte_track"):
+                build_derived_pack(derived_config)
+            self.assertFalse(output_root.exists())
+
+    def test_formal_pack_rejects_any_clip_tracker_or_lifecycle_override_before_writes(self) -> None:
+        overrides = {
+            "tracker_type": "byte_track",
+            "byte_track_buffer": 30,
+            "tracker_params": {"byte_track_buffer": 30},
+            "max_missed_frames": 6,
+            "min_track_age": 1,
+            "lifecycle": {"max_missed_frames": 6},
+        }
+        for key, value in overrides.items():
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as tmp:
+                derived_config, output_root = _write_pack_fixture(
+                    Path(tmp),
+                    expected_tracker_contract=get_byte_track_contract(),
+                    clip_overrides={key: value},
+                )
+                with self.assertRaisesRegex(ValueError, "clip.*override"):
+                    build_derived_pack(derived_config)
+                self.assertFalse(output_root.exists())
+
+    def test_legacy_recipe_does_not_resolve_or_record_formal_contract(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            derived_config, _ = _write_pack_fixture(Path(tmp))
+            with patch.object(
+                build_pack_module,
+                "get_byte_track_contract",
+                side_effect=AssertionError("legacy recipe must not resolve formal contract"),
+                create=True,
+            ):
+                manifest = build_derived_pack(derived_config)
+
+            self.assertNotIn("tracker_contract", manifest["pack"])
+            self.assertNotIn("tracker_contract", manifest["clips"][0])
+
     def test_builds_versioned_byte_track_pack_without_mutating_source_frames(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

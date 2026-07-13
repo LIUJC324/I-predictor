@@ -1,0 +1,3 @@
+# idsafe-v2 formal runtime: CPython 3.11
+ultralytics==8.4.37
+lap==0.5.13

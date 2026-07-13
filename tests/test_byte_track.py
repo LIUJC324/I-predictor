@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.data.structures import DetectionObservation, FrameDetections
 from src.serving.pipeline import MotionPredictionPipeline, PredictionPipelineConfig
 from src.tracking import ByteTrackManager as PublicByteTrackManager
+from src.tracking import byte_track as byte_track_module
 from src.tracking.byte_track import ByteTrackManager
 from src.tracking.tracker import build_track_manager, normalize_tracker_type
 
@@ -93,6 +95,92 @@ def make_detection_frame(
 
 
 class ByteTrackManagerTest(unittest.TestCase):
+    def test_contract_reports_exact_formal_backend_shape(self) -> None:
+        self.assertTrue(
+            hasattr(byte_track_module, "get_byte_track_contract"),
+            "ByteTrack adapter must expose get_byte_track_contract",
+        )
+        contract = byte_track_module.get_byte_track_contract()
+
+        self.assertEqual(
+            contract,
+            {
+                "python_version": "3.11",
+                "tracker_type": "byte_track",
+                "adapter_version": "ultralytics_instance_scoped_ids_v2",
+                "backend_package": "ultralytics",
+                "backend_package_version": "8.4.37",
+                "assignment_package": "lap",
+                "assignment_package_version": "0.5.13",
+                "assignment_package_min_version": "0.5.12",
+                "byte_track_instance_scoped_ids": True,
+            },
+        )
+
+    def test_contract_rejects_non_cpython_311_runtime(self) -> None:
+        with patch.object(
+            byte_track_module.sys,
+            "version_info",
+            SimpleNamespace(major=3, minor=12),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "CPython 3.11"):
+                byte_track_module.get_byte_track_contract()
+
+    def test_contract_rejects_missing_backend_or_assignment_package(self) -> None:
+        for missing_package in ("ultralytics", "lap"):
+            with self.subTest(missing_package=missing_package):
+                def version(package: str) -> str:
+                    if package == missing_package:
+                        raise byte_track_module.metadata.PackageNotFoundError(package)
+                    return "8.4.37" if package == "ultralytics" else "0.5.13"
+
+                with patch.object(byte_track_module.metadata, "version", side_effect=version):
+                    try:
+                        byte_track_module.get_byte_track_contract()
+                    except byte_track_module.metadata.PackageNotFoundError:
+                        self.fail("missing package error must be wrapped as RuntimeError")
+                    except RuntimeError as exc:
+                        self.assertIn(missing_package, str(exc))
+                    else:
+                        self.fail("missing package must fail the formal contract")
+
+    def test_contract_compares_lap_minimum_as_numeric_release(self) -> None:
+        versions = {"ultralytics": "8.4.37", "lap": "0.5.9"}
+        with patch.object(
+            byte_track_module.metadata,
+            "version",
+            side_effect=lambda package: versions[package],
+        ):
+            with self.assertRaisesRegex(RuntimeError, r"lap>=0\.5\.12"):
+                byte_track_module.get_byte_track_contract()
+
+    def test_contract_fails_closed_if_instance_scoped_behavior_is_disabled(self) -> None:
+        with patch.object(byte_track_module, "BYTE_TRACK_INSTANCE_SCOPED_IDS", False):
+            with self.assertRaisesRegex(RuntimeError, "instance-scoped"):
+                byte_track_module.get_byte_track_contract()
+
+    def test_idsafe_constraints_match_tracker_contract(self) -> None:
+        constraints_path = (
+            Path(__file__).resolve().parents[1] / "constraints" / "idsafe_v2.txt"
+        )
+        pins: dict[str, str] = {}
+        for raw_line in constraints_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            package, separator, version = line.partition("==")
+            self.assertEqual(separator, "==", line)
+            pins[package.strip()] = version.strip()
+
+        contract = byte_track_module.get_byte_track_contract()
+        self.assertEqual(
+            pins,
+            {
+                contract["backend_package"]: contract["backend_package_version"],
+                contract["assignment_package"]: contract["assignment_package_version"],
+            },
+        )
+
     def test_tracker_type_aliases_build_byte_track_manager(self) -> None:
         self.assertEqual(normalize_tracker_type("byte_track"), "byte_track")
         self.assertEqual(normalize_tracker_type("bytetrack"), "byte_track")

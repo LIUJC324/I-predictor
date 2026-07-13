@@ -28,7 +28,28 @@ from scripts.build_motion_prediction_dataset import (  # noqa: E402
     load_frames,
     save_samples,
 )
+from src.tracking.byte_track import get_byte_track_contract  # noqa: E402
 from src.tracking.tracker import normalize_tracker_type  # noqa: E402
+
+
+_FORMAL_CLIP_TRACKER_KEYS = frozenset(
+    {
+        "tracker",
+        "lifecycle",
+        "max_history",
+        "max_missed_frames",
+        "min_track_age",
+        "max_velocity_delta_norm",
+        "track_buffer",
+    }
+)
+_FORMAL_CLIP_TRACKER_PREFIXES = (
+    "tracker_",
+    "lifecycle_",
+    "byte_track_",
+    "sort_",
+    "center_fallback_",
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -104,6 +125,62 @@ def _guard_output_root(source_root: Path, output_root: Path) -> None:
         )
 
 
+def _formal_clip_overrides(clip: Dict[str, Any]) -> List[str]:
+    return sorted(
+        key
+        for key in clip
+        if key in _FORMAL_CLIP_TRACKER_KEYS
+        or key.startswith(_FORMAL_CLIP_TRACKER_PREFIXES)
+    )
+
+
+def _validate_tracker_contract(
+    actual: Dict[str, object],
+    expected: object,
+) -> None:
+    if type(expected) is not dict:
+        raise ValueError("expected_tracker_contract must be a mapping")
+    if set(actual) != set(expected):
+        raise ValueError(
+            "tracker contract key set mismatch: "
+            f"actual={sorted(map(repr, actual))} "
+            f"expected={sorted(map(repr, expected))}"
+        )
+    for key, actual_value in actual.items():
+        expected_value = expected[key]
+        if type(actual_value) is not type(expected_value):
+            raise ValueError(
+                f"tracker contract type mismatch for {key}: "
+                f"actual={type(actual_value).__name__} "
+                f"expected={type(expected_value).__name__}"
+            )
+        if actual_value != expected_value:
+            raise ValueError(
+                f"tracker contract value mismatch for {key}: "
+                f"actual={actual_value!r} expected={expected_value!r}"
+            )
+
+
+def _resolve_formal_tracker_contract(
+    derived_pack: Dict[str, Any],
+    clips: List[Dict[str, Any]],
+) -> Dict[str, object] | None:
+    if "expected_tracker_contract" not in derived_pack:
+        return None
+    if type(derived_pack.get("tracker_type")) is not str or derived_pack["tracker_type"] != "byte_track":
+        raise ValueError("formal recipe top-level tracker_type must be byte_track")
+    for clip in clips:
+        overrides = _formal_clip_overrides(clip)
+        if overrides:
+            raise ValueError(
+                f"clip {_clip_session_id(clip)!r} contains forbidden tracker/lifecycle override: "
+                + ", ".join(overrides)
+            )
+    actual = get_byte_track_contract()
+    _validate_tracker_contract(actual, derived_pack["expected_tracker_contract"])
+    return actual
+
+
 def _build_clip(
     *,
     clip: Dict[str, Any],
@@ -111,6 +188,7 @@ def _build_clip(
     derived_pack: Dict[str, Any],
     source_root: Path,
     output_root: Path,
+    tracker_contract: Dict[str, object] | None,
     dry_run: bool,
 ) -> Dict[str, Any]:
     session_id = _clip_session_id(clip)
@@ -155,7 +233,7 @@ def _build_clip(
         "byte_track_fuse_score": bool(_value(clip, derived_pack, source_pack, "byte_track_fuse_score", True)),
     }
     if dry_run:
-        return {
+        planned_clip = {
             "id": str(clip.get("id", session_id)),
             "session_id": session_id,
             "usage": str(clip.get("usage", "train")),
@@ -167,6 +245,9 @@ def _build_clip(
             "params": params,
             "status": "planned",
         }
+        if tracker_contract is not None:
+            planned_clip["tracker_contract"] = dict(tracker_contract)
+        return planned_clip
 
     target_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source_frames, target_frames)
@@ -243,7 +324,7 @@ def _build_clip(
         "track_diagnostics": track_diagnostics,
     }
     diagnostics_path.write_text(json.dumps(diagnostics, ensure_ascii=False, indent=2), encoding="utf-8")
-    return {
+    built_clip = {
         "id": str(clip.get("id", session_id)),
         "session_id": session_id,
         "usage": str(clip.get("usage", "train")),
@@ -261,6 +342,9 @@ def _build_clip(
         "track_diagnostics": track_diagnostics,
         "status": "derived_from_frames",
     }
+    if tracker_contract is not None:
+        built_clip["tracker_contract"] = dict(tracker_contract)
+    return built_clip
 
 
 def build_derived_pack(
@@ -284,6 +368,7 @@ def build_derived_pack(
     clips = list(source_config.get("clips") or [])
     if not clips:
         raise ValueError(f"source pack has no clips: {source_config_path}")
+    tracker_contract = _resolve_formal_tracker_contract(derived_pack, clips)
 
     source_root_raw = derived_pack.get("source_root") or source_pack.get("output_root")
     output_root_raw = output_root_override or derived_pack.get("output_root")
@@ -300,6 +385,7 @@ def build_derived_pack(
             derived_pack=derived_pack,
             source_root=source_root,
             output_root=output_root,
+            tracker_contract=tracker_contract,
             dry_run=dry_run,
         )
         for clip in clips
@@ -313,16 +399,19 @@ def build_derived_pack(
     merged_count = None if dry_run else _merge_jsonl(merged_paths, merged_path)
     usage_counts = Counter(str(item.get("usage", "train")) for item in built_clips)
     tracker_type = normalize_tracker_type(str(derived_pack.get("tracker_type", source_pack.get("tracker_type", "simple_iou"))))
+    manifest_pack: Dict[str, Any] = {
+        **derived_pack,
+        "tracker_type": tracker_type,
+        "source_root": str(source_root),
+        "output_root": str(output_root),
+    }
+    if tracker_contract is not None:
+        manifest_pack["tracker_contract"] = dict(tracker_contract)
     manifest: Dict[str, Any] = {
         "schema_version": 1,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "config": str(config_path),
-        "pack": {
-            **derived_pack,
-            "tracker_type": tracker_type,
-            "source_root": str(source_root),
-            "output_root": str(output_root),
-        },
+        "pack": manifest_pack,
         "source_pack": {
             "name": str(source_pack.get("name", source_config_path.stem)),
             "config": str(source_config_path),

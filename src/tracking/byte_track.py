@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import re
+import sys
 from argparse import Namespace
+from importlib import metadata
 from typing import Any, Dict, List
 
 import numpy as np
@@ -14,10 +17,74 @@ from src.tracking.tracker import (
 )
 
 
+BYTE_TRACK_ADAPTER_VERSION = "ultralytics_instance_scoped_ids_v2"
+BYTE_TRACK_INSTANCE_SCOPED_IDS = True
+LAP_MIN_VERSION = "0.5.12"
+
+
+def _installed_package_version(package: str) -> str:
+    try:
+        return metadata.version(package)
+    except metadata.PackageNotFoundError as exc:
+        raise RuntimeError(
+            f"ByteTrack formal runtime package is not installed: {package}"
+        ) from exc
+
+
+def _numeric_release(version: str) -> tuple[tuple[int, ...], bool]:
+    match = re.fullmatch(r"\s*[vV]?(\d+(?:\.\d+)*)(.*)\s*", version)
+    if match is None:
+        raise RuntimeError(f"invalid package version: {version!r}")
+    release = tuple(int(part) for part in match.group(1).split("."))
+    suffix = match.group(2).lstrip("._-").lower()
+    is_prerelease = bool(
+        re.match(r"(?:a|alpha|b|beta|rc|pre|preview|dev)(?:\d|\.|$)", suffix)
+    )
+    return release, is_prerelease
+
+
+def _release_at_least(version: str, minimum: str) -> bool:
+    release, is_prerelease = _numeric_release(version)
+    minimum_release, _ = _numeric_release(minimum)
+    width = max(len(release), len(minimum_release))
+    normalized = release + (0,) * (width - len(release))
+    normalized_minimum = minimum_release + (0,) * (width - len(minimum_release))
+    if normalized != normalized_minimum:
+        return normalized > normalized_minimum
+    return not is_prerelease
+
+
+def get_byte_track_contract() -> dict[str, object]:
+    """Return the concrete runtime contract owned by the ByteTrack adapter."""
+
+    python_version = f"{sys.version_info.major}.{sys.version_info.minor}"
+    if sys.implementation.name != "cpython" or python_version != "3.11":
+        raise RuntimeError("ByteTrack formal runtime requires CPython 3.11")
+    if BYTE_TRACK_INSTANCE_SCOPED_IDS is not True:
+        raise RuntimeError("ByteTrack instance-scoped ID behavior is not enabled")
+    backend_version = _installed_package_version("ultralytics")
+    assignment_version = _installed_package_version("lap")
+    if not _release_at_least(assignment_version, LAP_MIN_VERSION):
+        raise RuntimeError(
+            f"ByteTrack requires lap>={LAP_MIN_VERSION}; found {assignment_version}"
+        )
+    return {
+        "python_version": python_version,
+        "tracker_type": "byte_track",
+        "adapter_version": BYTE_TRACK_ADAPTER_VERSION,
+        "backend_package": "ultralytics",
+        "backend_package_version": backend_version,
+        "assignment_package": "lap",
+        "assignment_package_version": assignment_version,
+        "assignment_package_min_version": LAP_MIN_VERSION,
+        "byte_track_instance_scoped_ids": BYTE_TRACK_INSTANCE_SCOPED_IDS,
+    }
+
+
 class ByteTrackManager(SimpleTrackManager):
     """Adapt Ultralytics ByteTrack to the repository TrackObservation schema."""
 
-    backend_version = "ultralytics_instance_scoped_ids_v2"
+    backend_version = BYTE_TRACK_ADAPTER_VERSION
 
     def __init__(
         self,
