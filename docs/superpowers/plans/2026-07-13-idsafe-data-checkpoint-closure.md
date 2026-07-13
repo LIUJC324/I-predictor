@@ -17,9 +17,10 @@
 - final test regression 可以按预注册门槛阻塞 M2 发布，但不得回写阈值、重选或微调同一 candidate；若 test 反馈导致 candidate 改变，必须冻结新的、从未被训练/评估/serving 使用过的 holdout manifest，旧 test 永久降级为 regression。
 - 正式 M2 run 必须包含 pack comparison、formal split audit、完整 idsafe evaluation、selection、registry audit、val scene slices、val uncertainty、final test regression、serving、单流/多流 stability、health 和 acceptance；缺失、skipped、non-finite、hash mismatch 或非零 child exit 都 fail closed。
 - 正式 run 的所有 child CLI 都支持成对参数 `--run-id` 与 `--output-root`。formal 模式下 child 只能写 `<output_root>/<run_id>/<component>/`；任一参数缺失、component 已存在或任何 child 尝试写 run root 外路径、固定 diagnostics 或 `latest` 都失败。authority parent 以 exclusive create 建立 run root 和 `run_context.json`；staging 的第一个 child 可原子建立同结构 root，后续 child 只能校验并加入同一 context，不能覆盖已有 component。
-- run-root 外写入只有显式 parent control-plane 例外：comparison child 成功后所属 top-level parent 可发布 `outputs/idsafe_pretraining/pack_comparison_index.json`；training child 成功后所属 parent 可先发布内容寻址 `outputs/idsafe_candidates/sha256/<best_sha256>/`，再更新 `outputs/idsafe_candidates/candidate_index.json`；authority parent 可发布 `outputs/idsafe_test_evaluation_access/<test_split_sha256>.json`。publisher 必须持 per-key 跨进程锁、校验规范化目标严格命中白名单并用同卷临时文件/目录加原子 rename；comparison/candidate bundle/index 相同 canonical bytes 是幂等 no-op、不同 bytes fail closed。test ledger 是显式非幂等例外：parent 在启动 final-test child 前持锁 exclusive-create `reserved` 记录，任何已存在记录（即使字节相同）都以 `test_already_accessed` 拒绝第二次访问；child 完成后 parent 在不释放锁的情况下原子写 terminal 状态，child 从不写全局 ledger。
+- run-root 外写入只有显式 parent control-plane 例外：comparison child 成功后所属 top-level parent 可发布 `outputs/idsafe_pretraining/pack_comparison_index.json`；training child 成功后所属 parent 可先发布内容寻址 `outputs/idsafe_candidates/sha256/<candidate_bundle_sha256>/`，再更新 `outputs/idsafe_candidates/candidate_index.json`；authority parent 可发布 `outputs/idsafe_test_evaluation_access/<test_split_sha256>.json`。publisher 必须持 per-key 跨进程锁、校验规范化目标严格命中白名单并用同卷临时文件/目录加原子 rename；comparison/candidate bundle/index 相同 canonical bytes 是幂等 no-op、不同 bytes fail closed。test ledger 是显式非幂等例外：parent 在启动 final-test child 前持锁 exclusive-create `reserved` 记录，任何已存在记录（即使字节相同）都以 `test_already_accessed` 拒绝第二次访问；child 完成后 parent 在不释放锁的情况下原子写 terminal 状态，child 从不写全局 ledger。
 - M2 authority 不创建或更新 `latest.json`；任何历史 `latest` 只能作人工便利索引，不进入 registry hash，也不能作为 acceptance 输入。
-- canonical JSON 统一使用 UTF-8、`sort_keys=True`、`separators=(",", ":")`、`ensure_ascii=False`、`allow_nan=False`；canonical payload 不含时间、run ID、绝对路径或 staging 路径，运行 envelope 单独记录这些字段。
+- canonical JSON 文件统一为 UTF-8 without BOM、LF、`sort_keys=True`、`separators=(",", ":")`、`ensure_ascii=False`、`allow_nan=False`，并以一个 LF 结尾；canonical JSONL 将每个同规则对象编码为一行并以 LF 结尾。语义无序数组必须先按预声明稳定键排序（对象清单按 logical POSIX path，session/clip 按 session ID，sample 按 session/frame/track ID），不得依赖目录遍历、dict insertion 或平台顺序。canonical payload 不含时间、run ID、绝对/physical/staging 路径；运行 envelope 单独记录这些字段。
+- canonical payload 禁止自嵌其自身文件/目录 SHA。`selection_pack_view.json` 不含 `selection_pack_view_sha256`，其落盘文件 digest 由外部 comparison control record 与后续 lineage decision 引用。candidate bundle manifest 不含 `candidate_bundle_sha256`；外部 sealed envelope 对固定对象集合及排除 self-hash 的 canonical manifest payload 计算 bundle digest，内容寻址目录名、candidate index 与 registry 只引用该外部 digest。所有 tests 必须证明 digest 可从已落盘 bytes 重算且任一 preimage 对象篡改会失败。
 - 所有 pack/split/checkpoint/evaluation/selection 输入通过 SHA-256 与逻辑相对路径闭合。合法但属于另一候选或另一 manifest 的哈希同样视为 lineage mismatch。
 - candidate bundle 必须先生成最终 baseline/evaluation/selection config bytes，三份 tracked config 及其 config-lock 在任何 staging evidence 前提交。staging 与 authority 必须记录并比较相同 raw/effective config SHA-256；任何 finalizer 都不得修改已进入 config-lock 或 evidence hash 的配置。
 - M2 精确复现约束位于 `constraints/idsafe_v2.txt`，在 CPython 3.11 下通过 `requirements.txt -c constraints/idsafe_v2.txt` 安装并精确锁定 `ultralytics==8.4.37`、`lap==0.5.13`。历史 `requirements.txt` 继续保留兼容 floor；M7 才负责完整 transitive lock。
@@ -164,7 +165,9 @@ ultralytics==8.4.37
 lap==0.5.13
 ```
 
-Tests must fail when formal mode is not Python 3.11, Ultralytics/lap is missing, `lap<0.5.12`, either exact constraint pin differs from the installed/backend/data contract, adapter behavior is false, or a clip tries to override the pack-level ByteTrack contract. `test_idsafe_constraints_match_tracker_contract` parses the constraints rather than duplicating constants only in the assertion.
+Formal exact validation is enabled only when a recipe contains `expected_tracker_contract`; the new idsafe-v2 recipe requires it, while historical recipes without that key retain their existing behavior unchanged. The validator first requires `set(actual.keys()) == set(expected.keys())`, then for every key requires both `type(actual[key]) is type(expected[key])` and exact value equality. It must not use coercion, subset matching or Python's loose `True == 1` behavior.
+
+Tests must fail when formal mode is not Python 3.11, Ultralytics/lap is missing, `lap<0.5.12`, either exact constraint pin differs from the installed/backend/data contract, key sets differ, a field has equal-looking value with a different exact type, adapter behavior is false, or a clip contains any tracker/lifecycle override even when the repeated value equals the pack-level value. Per-clip `tracker_type`, tracker parameter maps and lifecycle fields are forbidden as structural keys rather than merged. `test_idsafe_constraints_match_tracker_contract` parses the constraints rather than duplicating constants only in the assertion; legacy fixtures prove recipes without `expected_tracker_contract` remain byte/behavior compatible.
 
 - [ ] **Step 2: Verify RED**
 
@@ -177,7 +180,7 @@ Expected: new contract tests fail because the structured contract and lap fields
 
 - [ ] **Step 3: Implement the minimal structured contract**
 
-The adapter owns version discovery and behavior truth. The builder consumes the returned mapping, compares it with `expected_tracker_contract`, and copies the identical mapping into the pack and every clip entry. It must not infer behavior from a class name, log message or recipe boolean.
+The adapter owns version discovery and behavior truth. The builder consumes the returned mapping, performs the exact key-set/type/value comparison above when `expected_tracker_contract` exists, and copies the identical actual mapping into the pack and every clip entry. It must not infer behavior from a class name, log message or recipe boolean, coerce types, silently ignore extra keys or merge per-clip tracker/lifecycle fields.
 
 - [ ] **Step 4: Verify GREEN and commit**
 
@@ -209,9 +212,14 @@ Expected: tests pass; only the five named files are committed. This is a direct 
 ```yaml
 derived_pack:
   name: public_video_v2_bytetrack_idsafe_v2
+  manifest_schema_version: 2
+  logical_root: public_video_v2_bytetrack_idsafe_v2
   source_pack_config: configs/public_video_v2.yaml
   source_root: datasets/motion_samples/public_video_v2
-  output_root: datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2
+  canonical_target: datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2
+  historical_canonical_roots:
+    - datasets/motion_samples/public_video_v2
+    - datasets/motion_samples/public_video_v2_bytetrack
   tracker_type: byte_track
   expected_tracker_contract:
     tracker_type: byte_track
@@ -229,16 +237,14 @@ derived_pack:
 
 - [ ] **Step 2: Write atomic-publication and path tests**
 
-Cover all of the following:
+Cover these grouped invariants without changing historical pack bytes or recipes:
 
-- source, target, any declared historical canonical root, target ancestor/descendant and symlink-equivalent collisions fail before writing;
-- non-empty or already-published target fails even when its manifest matches;
-- build occurs in a sibling `.<pack-name>.staging-<uuid>` directory and uses same-volume atomic rename;
-- failure removes only the newly created staging directory and leaves canonical target absent;
-- manifest paths are logical/pack-relative (`clips/<session>/frames.jsonl`, `clips/<session>/motion_samples.jsonl`, `merged_motion_samples.jsonl`);
-- manifest contains no drive letter, absolute local root or `.staging-` segment;
-- canonical `manifest.json` contains no `generated_at`, run ID or host-specific field; build time, physical staging root and command live in a separate non-canonical `build_envelope.json`;
-- source config SHA-256, each frozen frames SHA-256, usage, scene tags, sample SHA-256 and tracker contract survive publication unchanged.
+- **Preflight and mode separation:** formal CLI has one mutually exclusive mode: default build, `--dry-run`, or `--verify-existing`; `--dry-run`/`--verify-existing` cannot be combined. Build and dry-run both resolve `source_root`, `canonical_target`, every `historical_canonical_root`, symlink/junction equivalence and ancestor/descendant collisions before tracker construction or any write. An existing canonical target always fails build and dry-run even when bytes match. UNC targets, cross-volume staging assumptions and an unresolvable/non-local parent fail explicitly before tracker execution.
+- **Read-only verification:** `--verify-existing` requires an existing schema-v2 target and audits manifest/file SHA-256, logical paths, row/count/session/usage invariants and exact tracker contract. It never constructs/calls tracker, creates staging, rewrites envelope/index, changes any file or directory mtime, or treats a missing target as build permission.
+- **Path model:** `logical_root` is a portable identity, while `canonical_target` is the resolved physical publication directory. Every manifest/envelope object path is created with `PurePosixPath` and remains pack-relative (`clips/<session>/frames.jsonl`, `clips/<session>/motion_samples.jsonl`, `clips/<session>/track_diagnostics.json`, `merged_motion_samples.jsonl`). Canonical payloads and nested `diagnostics`/`track_diagnostics` are recursively rejected if they contain a drive letter, absolute/UNC path, physical source/target, staging name or host-specific separator.
+- **Canonical bytes and hashes:** manifest/diagnostics JSON and frames/samples/merged JSONL obey the global UTF-8-no-BOM/LF/canonical-object rules and stable clip/sample ordering. Every clip records frames, motion-samples and track-diagnostics SHA-256 plus row counts; pack records merged JSONL SHA-256, source config SHA-256, every frozen frames SHA-256, usage, scene tags and exact tracker contract. `manifest.json` contains no manifest-file SHA, `generated_at`, run ID or host field; its file SHA is written only to `build_envelope.json` and later lineage objects, avoiding self-hash.
+- **Owned staging and Windows publication:** staging is a newly exclusive-created sibling `.<target-leaf>.staging-<uuid>` under `canonical_target.parent`, carries an ownership marker/nonce and is therefore same-volume. Failure removes only the staging directory whose marker matches this invocation; it never deletes canonical target, source, historical roots or another staging directory. Immediately before publication, rehash frozen source/config inputs and recheck target absence to catch source drift/target race. Publish on Windows only with `os.rename(staging, canonical_target)` to a still-nonexistent target; do not use `shutil.move`, `os.replace`, cross-volume fallback or an UNC atomicity assumption.
+- **Race/compatibility tests:** cover target appearing between preflight and rename, source bytes changing before rename, symlink/junction/ancestor collisions, owned-versus-foreign staging cleanup, canonical bytes independent of traversal order, recursive path scrubbing, exact manifest schema/version and historical configs/packs remaining byte-for-byte immutable.
 
 - [ ] **Step 3: Verify RED, implement and verify GREEN**
 
@@ -247,7 +253,7 @@ py -3.11 -m unittest tests.test_build_derived_motion_pack -v
 py -3.11 scripts/build_derived_motion_pack.py --config configs/public_video_v2_bytetrack_idsafe_v2.yaml --dry-run
 ```
 
-Expected after implementation: tests pass and dry-run reports the canonical logical root without writing a target directory.
+Expected after implementation: tests pass and, only while the canonical target is absent, dry-run reports logical root/canonical target/sibling staging plan without constructing tracker or writing anything. A fixture with an existing target proves dry-run fails before tracker/staging.
 
 - [ ] **Step 4: Commit tracked implementation before building the real pack**
 
@@ -265,9 +271,10 @@ Expected: commit succeeds and porcelain is empty; ignored datasets do not appear
 ```powershell
 py -3.11 scripts/build_derived_motion_pack.py --config configs/public_video_v2_bytetrack_idsafe_v2.yaml
 py -3.11 scripts/build_derived_motion_pack.py --config configs/public_video_v2_bytetrack_idsafe_v2.yaml
+py -3.11 scripts/build_derived_motion_pack.py --config configs/public_video_v2_bytetrack_idsafe_v2.yaml --verify-existing
 ```
 
-Expected: first command atomically publishes one pack; second command fails with an explicit refusal to overwrite. Do not delete the published pack to make a rerun pass.
+Expected: first command atomically publishes one pack; second default-build command fails with an explicit refusal to overwrite; third command succeeds as a read-only verification with identical before/after file and directory mtimes and zero tracker calls. Do not delete the published pack to make a rerun pass.
 
 ---
 
@@ -364,7 +371,7 @@ candidate_selected -> candidate_release_blocked_after_frozen_test
 
 - [ ] **Step 2: Write failing comparison and state tests**
 
-The physical full-pack comparison covers source config/frames hashes, schema/tracker contract, merged/split hashes, usage/session sets, class/session distribution, short-track ratio, velocity jump, ID-switch proxy and per-clip differences across the pack. It is data-audit/frozen-report evidence only and is never passed to the selector. The same child separately emits `selection_pack_view.json` with `artifact_kind: val_only_selection_view`, full comparison SHA-256 as lineage only, val manifest/session hashes, val class/scene membership and val-only summary fields. It contains no test partition, test session ID, test count, test metric or per-clip test field and has its own `selection_pack_view_sha256`. Source frames drift, session usage drift, duplicate sessions, missing fields or NaN/Infinity fail closed. Same inputs produce identical canonical bytes for each artifact.
+The physical full-pack comparison covers source config/frames hashes, schema/tracker contract, merged/split hashes, usage/session sets, class/session distribution, short-track ratio, velocity jump, ID-switch proxy and per-clip differences across the pack. It is data-audit/frozen-report evidence only and is never passed to the selector. The same child separately emits `selection_pack_view.json` with `artifact_kind: val_only_selection_view`, full comparison SHA-256 as lineage only, val manifest/session hashes, val class/scene membership and val-only summary fields. It contains no test partition, test session ID, test count, test metric, per-clip test field or `selection_pack_view_sha256` self-field. After writing canonical bytes, the child computes the file SHA-256 and records it in the external `pack_comparison/control_record.json`; canonical lineage decision/evaluation/selection objects copy that externally verified digest. Source frames drift, session usage drift, duplicate sessions, missing fields or NaN/Infinity fail closed. Same inputs produce identical canonical bytes/digest; changing any view byte makes control-record and downstream lineage verification fail.
 
 Add paired CLI semantics:
 
@@ -372,7 +379,7 @@ Add paired CLI semantics:
 --run-id idsafe_fixture_run --output-root outputs/test_runs
 ```
 
-Both flags together write only `outputs/test_runs/idsafe_fixture_run/pack_comparison/`; either alone fails. RED output-confinement tests prove the child cannot update `pack_comparison_index.json` or any other run-root-external path. Separate parent-control-plane tests prove only `pack_comparison_index`, content-addressed `candidate_bundle` and `candidate_index` kinds reach their exact normalized allowlist targets. Candidate publication verifies the run-local bundle manifest/hash/lineage, copies into a sibling staging directory, atomically renames to `outputs/idsafe_candidates/sha256/<best_sha256>/`, then updates the index under its own lock; identical bundle/index publication is an idempotent no-op, conflicting bytes fail, and arbitrary/escaped paths are rejected.
+Both flags together write only `outputs/test_runs/idsafe_fixture_run/pack_comparison/`; either alone fails. RED tests materialize the view digest from exact on-disk bytes, reject a self-hash field and catch one-byte tampering before evaluator/selector use. Output-confinement proves the child cannot update `pack_comparison_index.json` or any other run-root-external path. Separate parent-control-plane tests prove only `pack_comparison_index`, content-addressed `candidate_bundle` and `candidate_index` kinds reach their exact normalized allowlist targets. Candidate publication verifies the run-local sealed envelope/manifest/object lineage, copies into a sibling staging directory, atomically renames to `outputs/idsafe_candidates/sha256/<candidate_bundle_sha256>/`, then updates the index under its own lock; identical bundle/index publication is an idempotent no-op, conflicting bytes fail, and arbitrary/escaped paths are rejected.
 
 - [ ] **Step 3: Implement, verify and commit**
 
@@ -427,9 +434,11 @@ Tests monkeypatch test-file opening and require zero test reads. Hash/session mi
 
 - [ ] **Step 2: Add formal CLI behavior**
 
-Formal training accepts paired `--run-id`/`--output-root`, `--lineage-decision` and `--require-clean-source`. It verifies and pins the Task 4 decision before training, then exclusively owns `<output_root>/<run_id>/candidate/`; optimizer staging, checkpoints, provenance, terminal bundle and `control_record.json` all remain below that component. `input_provenance.json` is written once before optimizer creation and never modified. `best.pt` and `last.pt` embed identical `training_provenance` and `input_provenance_sha256`; after computing best-checkpoint SHA-256, training derives checkpoint ID with `f"public_v2_bytetrack_idsafe_v2_{best_sha256[:12]}"` and seals a run-local bundle whose manifest includes `best_sha256`, `candidate_bundle_sha256` and complete input lineage. The child never writes `outputs/idsafe_candidates/sha256/` or global `candidate_index.json`.
+Formal training accepts paired `--run-id`/`--output-root`, `--lineage-decision` and `--require-clean-source`. It verifies and pins the Task 4 decision before training, then exclusively owns `<output_root>/<run_id>/candidate/`; optimizer staging, checkpoints, provenance, terminal bundle and external `sealed_bundle_envelope.json`/`control_record.json` all remain below that component. `input_provenance.json` is written once before optimizer creation and never modified. `best.pt` and `last.pt` embed identical `training_provenance` and `input_provenance_sha256`; after computing best-checkpoint SHA-256, training derives checkpoint ID with `f"public_v2_bytetrack_idsafe_v2_{best_sha256[:12]}"`. `candidate_bundle_manifest.json` records best SHA and complete input lineage but must not contain `candidate_bundle_sha256`.
 
-After the child exits 0, the top-level parent passes only the run-local control record to `IdsafeControlPlane.publish_candidate()`. While holding a per-checkpoint lock, the parent reopens every bundle object, verifies hashes/lineage, copies identical bytes into a sibling staging directory and atomically renames it to allowlisted `outputs/idsafe_candidates/sha256/<best_sha256>/`; it then holds the index lock and atomically publishes `candidate_index.json` pointing to that canonical bundle. Existing identical bundle/index bytes are an idempotent no-op; an existing same-hash directory with different bytes, a conflicting index or path escape fails closed. If index publication fails after bundle publication, the verified content-addressed bundle may remain as an unreferenced immutable object and a retry is safe.
+Define `candidate_bundle_digest_v1` as SHA-256 over one canonical digest payload containing: `schema_version`, canonical `candidate_bundle_manifest.json` file SHA-256, and the fixed object records for `candidate_bundle_manifest.json`, `input_provenance.json`, `best.pt` and `last.pt`, each as `{logical_path, sha256, size_bytes}` sorted by logical POSIX path. The manifest payload and object records contain no bundle digest. External `sealed_bundle_envelope.json` stores this digest payload plus `candidate_bundle_sha256 = sha256(canonical(digest_payload))`; its digest field is therefore not in its own preimage. The control record stores sealed-envelope SHA-256 and candidate bundle digest. The child never writes `outputs/idsafe_candidates/sha256/` or global `candidate_index.json`.
+
+After the child exits 0, the top-level parent passes only the run-local control record to `IdsafeControlPlane.publish_candidate()`. While holding the bundle-digest lock, the parent reopens the envelope and every fixed object, recomputes the canonical digest preimage, verifies hashes/lineage, copies identical bytes into a sibling staging directory and atomically renames it to allowlisted `outputs/idsafe_candidates/sha256/<candidate_bundle_sha256>/`; it then holds the index lock and atomically publishes `candidate_index.json` pointing to that canonical directory/digest. Existing identical bundle/index bytes are an idempotent no-op; a one-byte object/manifest/envelope mutation, existing same-digest directory with different bytes, conflicting index or path escape fails closed. If index publication fails after bundle publication, the verified content-addressed bundle may remain as an unreferenced immutable object and a retry is safe.
 
 - [ ] **Step 3: Verify RED, implement and verify GREEN**
 
@@ -437,7 +446,7 @@ After the child exits 0, the top-level parent passes only the run-local control 
 py -3.11 -m unittest tests.test_training_provenance -v
 ```
 
-Expected after implementation: tiny formal training proves the checkpoint, provenance and run-local bundle hashes close; child output-confinement rejects canonical-root writes; parent publication tests cover exact allowlist, locks, atomic rename, idempotent same bytes, conflicting bytes and candidate bundle/index lineage; test-open sentinel remains zero.
+Expected after implementation: tiny formal training proves checkpoint/provenance hashes and materializes `candidate_bundle_digest_v1` from on-disk fixed objects without self-reference; manifest self-hash injection and one-byte tampering fail. Child output-confinement rejects canonical-root writes; parent publication tests cover exact allowlist, locks, atomic rename, idempotent same bytes, conflicting bytes and candidate bundle/envelope/index lineage; test-open sentinel remains zero.
 
 - [ ] **Step 4: Commit training implementation before the real run**
 
@@ -478,7 +487,7 @@ Expected: child writes only `$trainOutputRoot/$trainRunId/candidate/`. Parent pu
 - Create: `configs/idsafe_checkpoint_evaluation.yaml`
 
 **Interfaces:**
-- Consumes: immutable candidate bundle, exact candidate-bound evaluation config and canonical val-only selection view; never consumes the full-pack comparison as model-selection evidence.
+- Consumes: immutable candidate bundle, exact candidate-bound evaluation config, canonical val-only selection view and its external comparison control record; never consumes the full-pack comparison as model-selection evidence.
 - Produces: canonical `selection_evaluation_manifest.json` from val only and, only after selection freeze plus a parent-issued test-access grant, `final_test_regression_report.json`.
 
 - [ ] **Step 1: Make every evaluation child same-run aware**
@@ -507,7 +516,7 @@ Historical checkpoint entries use explicit checkpoint IDs and `allow_checkpoint_
 Selection-phase tests must:
 
 - fail if a physical full-pack comparison, test path, test metric, `overall_test`, per-clip test metric or a test-tagged slice reaches evaluator/selector-facing canonical output;
-- require `artifact_kind: val_only_selection_view`, independently verify `selection_pack_view_sha256`, and prove full-comparison SHA is lineage-only rather than a source of selectable fields;
+- require `artifact_kind: val_only_selection_view`, reject any embedded `selection_pack_view_sha256`, recompute the exact file digest against `--comparison-control-record`, and prove full-comparison SHA is lineage-only rather than a source of selectable fields;
 - use a file-open sentinel to prove the real test JSONL is never opened;
 - fail on skipped/missing/non-finite, child exit/report mismatch, checkpoint/data/split/input-provenance hash mismatch or sample count drift;
 - include KITTI baseline, `target_domain_v1_20260624`, `public_v2_bytetrack_20260710`, the new candidate and constant velocity on the same val bytes;
@@ -545,7 +554,7 @@ Expected: fixture tests cover both phases; no command in this task opens the rea
 - Create: `configs/idsafe_checkpoint_selection.yaml`
 
 **Interfaces:**
-- Consumes: same-run canonical `selection_pack_view.json`, candidate bundle and val-only selection evaluation. It never accepts the physical full-pack comparison path or payload.
+- Consumes: same-run canonical `selection_pack_view.json`, external comparison control record, candidate bundle and val-only selection evaluation. It never accepts the physical full-pack comparison path or payload.
 - Produces: canonical `selection_decision.json` with `candidate_selected` or `candidate_rejected_m2_blocked`.
 
 - [ ] **Step 1: Encode only predeclared val rules**
@@ -565,11 +574,11 @@ Overlapping scene slices are evaluated individually and disclosed with `slice_me
 
 - [ ] **Step 2: Bind the decision to lineage**
 
-The selector requires `--selection-pack-view`, supports paired `--run-id`/`--output-root` and exclusively owns `<output_root>/<run_id>/selection/`. Canonical decision includes candidate checkpoint ID/SHA-256, `input_provenance_sha256`, candidate bundle SHA-256, `selection_pack_view_sha256`, its lineage-only `source_pack_comparison_sha256`, `evaluation_manifest_sha256`, raw/effective selection config SHA-256 and selector source SHA-256. It contains no test keys. The selector verifies but never opens the full comparison named by the lineage hash. The run envelope adds `run_id`, UTC times, git revision, raw argv and physical output path but does not alter `selection_decision_sha256`.
+The selector requires both `--selection-pack-view` and `--comparison-control-record`, supports paired `--run-id`/`--output-root` and exclusively owns `<output_root>/<run_id>/selection/`. It rejects a view self-hash, recomputes file SHA-256 from on-disk bytes and matches the external control record. Canonical decision then includes candidate checkpoint ID/SHA-256, `input_provenance_sha256`, external candidate bundle SHA-256, external `selection_pack_view_sha256`, its lineage-only `source_pack_comparison_sha256`, `evaluation_manifest_sha256`, raw/effective selection config SHA-256 and selector source SHA-256. It contains no test keys. The selector verifies but never opens the full comparison named by the lineage hash. The run envelope adds `run_id`, UTC times, git revision, raw argv and physical output path but does not alter `selection_decision_sha256`.
 
 - [ ] **Step 3: Write RED tests**
 
-Cover every rule and transition, forged valid 64-hex hashes, a valid evaluation from a different data manifest, a valid provenance from a different checkpoint, direct full-pack comparison input, `artifact_kind: full_pack_comparison`, test/per-clip test fields injected into otherwise-valid val evidence, duplicate candidates and all non-finite/missing/skipped cases. Selector tests use open sentinels and must fail before opening either the full comparison or test split.
+Cover every rule and transition, a forbidden view self-hash field, missing/wrong external control-record digest, one-byte view tampering, forged valid 64-hex hashes, a valid evaluation from a different data manifest, a valid provenance from a different checkpoint, direct full-pack comparison input, `artifact_kind: full_pack_comparison`, test/per-clip test fields injected into otherwise-valid val evidence, duplicate candidates and all non-finite/missing/skipped cases. Selector tests use open sentinels and must fail before opening either the full comparison or test split.
 
 - [ ] **Step 4: Implement, verify and commit**
 
@@ -619,9 +628,9 @@ evidence_contract:
   selection_decision_sha256: 64-hex
 ```
 
-It also pins checkpoint, data manifest, merged samples and split manifest hashes; tracker adapter, Ultralytics and lap contracts; model/data/coordinate contracts; candidate lifecycle; exact candidate-config-lock and logical artifact paths. `candidate_bundle_sha256` must match both the run-local sealed bundle and parent-published content-addressed bundle bytes. The original three required provenance/evaluation/decision hashes remain structural rather than free-form metadata; full comparison and val-only view hashes extend the same lineage without making full-report fields selectable.
+It also pins checkpoint, data manifest, merged samples and split manifest hashes; tracker adapter, Ultralytics and lap contracts; model/data/coordinate contracts; candidate lifecycle; exact candidate-config-lock and logical artifact paths. `candidate_bundle_sha256` is the external `candidate_bundle_digest_v1`, not a manifest/directory self-hash; it must recompute from the run-local sealed envelope's fixed preimage and match the parent-published content-addressed directory name/index. The original three required provenance/evaluation/decision hashes remain structural rather than free-form metadata; full comparison and externally digested val-only view extend the same lineage without making full-report fields selectable.
 
-Audit opens the referenced checkpoint, parent-published candidate bundle, provenance, full comparison, selection view, evaluation and decision objects, verifies their own SHA-256, then verifies cross-references form one chain. It proves the candidate bundle matches the run-local sealed hash, the view is val-only and lineage binds to the full comparison without using its test fields. Add legal-but-wrong counterexamples in which every file and 64-hex hash is individually valid but bundle/provenance belongs to candidate A, view/evaluation to manifest B, or decision to candidate C; each must fail `lineage_mismatch`.
+Audit opens the referenced checkpoint, parent-published candidate bundle/envelope, provenance, full comparison/control record, selection view, evaluation and decision objects; it recomputes every file/digest preimage before cross-references. It proves the bundle digest is externally materializable, the view has no self-hash and matches its control record, the view is val-only, and lineage binds to the full comparison without using its test fields. Add legal-but-wrong counterexamples in which every file and 64-hex hash is individually valid but bundle/provenance belongs to candidate A, view/control/evaluation to manifest B, or decision to candidate C; each must fail `lineage_mismatch`.
 
 - [ ] **Step 2: Require explicit formal profile resolution**
 
@@ -695,6 +704,8 @@ Every child receives the identical `--run-id` and `--output-root`. The parent re
 
 Extend `smoke_test_pipeline.py` and `health_check.py` with paired `--run-id`/`--output-root` plus `--no-publish-latest`. In formal/isolated mode smoke exclusively owns `<output_root>/<run_id>/smoke/`, returns its report path to health, and must not read, write, copy or update `outputs/smoke_tests/latest_frames.jsonl`, `latest_predictions.jsonl`, any fixed diagnostics report or any `latest*` pointer. Health passes the same run pair and no-publish flag to smoke, records the exact run-local report hash under its own component, and fails if smoke reports any path outside the run root. Legacy calls remain compatible only outside formal/isolated mode.
 
+The parent orchestrator also supports `--mode seal-selection-staging`: it opens an existing selection-only run, verifies its `run_context.json` revision/empty dirty-content hash plus required comparison control record/view/evaluation/decision and config hashes, writes immutable `selection_staging_manifest.json` and terminal `run_manifest.json`, and marks the run closed to all later components. Sealing never rewrites a child artifact. Commit B core checks and Task 11 authority must always create different exclusive run IDs/roots rather than append to this Commit A run.
+
 - [ ] **Step 2: Avoid an acceptance hash cycle**
 
 After steps 1–10, write immutable `evidence_manifest.json` containing all pre-acceptance artifacts. Acceptance verifies it and writes its own report. The orchestrator then writes immutable terminal `run_manifest.json` hashing both the evidence manifest and acceptance report. Never modify `evidence_manifest.json` to append its consumer.
@@ -707,6 +718,7 @@ RED tests additionally prove all of the following before implementation:
 
 - any child write outside `<output_root>/<run_id>/<component>/` fails, while the parent control-plane capability can publish only the exact comparison index, content-addressed candidate bundle, candidate index and final-test ledger allowlist targets;
 - isolated smoke with paired run arguments writes only its run-local component; sentinels prove legacy `outputs/smoke_tests/latest_*` bytes and mtimes remain unchanged, and health forwards/validates the same run-local paths;
+- selection staging seal succeeds only on the clean Commit A revision, rejects a dirty/revision-mixed child or missing external view digest, and makes every later append fail; separate fixture IDs prove Commit B core and authority cannot reuse that context;
 - concurrent parents serialize on the per-key lock; identical comparison/candidate bundle/index publication is idempotent, conflicting publication fails, and any pre-existing test ledger makes a second final-test access fail before the child starts;
 - a failed or crashed final-test child leaves the parent reservation consumed, and the ledger is never deleted to enable a retry;
 - the preflight fixture whose HEAD already contains both `67297da` and `65c7a64` runs read-only ancestry/hash/path/unit/static verification, never invokes `git commit`, and therefore cannot fail with `nothing to commit`;
@@ -797,16 +809,22 @@ Expected: command opens the immutable bundle, candidate binding/no-fallback are 
 - [ ] **Step 3: Run non-authoritative staging with the exact committed config bytes and val-only view**
 
 ```powershell
+$stagingHead = (git rev-parse HEAD).Trim()
+git diff --exit-code
+git diff --cached --exit-code
+git status --porcelain=v1 --untracked-files=all
 $stagingRunId = "idsafe_selection_{0}" -f (Get-Date).ToUniversalTime().ToString("yyyyMMddTHHmmssZ")
 $stagingOutputRoot = "outputs/idsafe_staging"
 py -3.11 scripts/materialize_idsafe_candidate_configs.py --candidate-bundle $candidateBundle --baseline-config configs/baseline_comparison_public_v2_bytetrack_idsafe_v2.yaml --evaluation-config configs/idsafe_checkpoint_evaluation.yaml --selection-config configs/idsafe_checkpoint_selection.yaml --config-lock configs/idsafe_candidate_config_lock.yaml --verify-existing
 py -3.11 scripts/compare_motion_packs.py --config configs/idsafe_pack_comparison.yaml --run-id $stagingRunId --output-root $stagingOutputRoot
 $selectionView = "$stagingOutputRoot/$stagingRunId/pack_comparison/selection_pack_view.json"
-py -3.11 scripts/run_idsafe_checkpoint_evaluation.py --config configs/idsafe_checkpoint_evaluation.yaml --selection-pack-view $selectionView --candidate-bundle $candidateBundle --phase selection --run-id $stagingRunId --output-root $stagingOutputRoot
-py -3.11 scripts/select_idsafe_checkpoint.py --config configs/idsafe_checkpoint_selection.yaml --selection-pack-view $selectionView --candidate-bundle $candidateBundle --run-id $stagingRunId --output-root $stagingOutputRoot
+$comparisonControl = "$stagingOutputRoot/$stagingRunId/pack_comparison/control_record.json"
+py -3.11 scripts/run_idsafe_checkpoint_evaluation.py --config configs/idsafe_checkpoint_evaluation.yaml --selection-pack-view $selectionView --comparison-control-record $comparisonControl --candidate-bundle $candidateBundle --phase selection --run-id $stagingRunId --output-root $stagingOutputRoot
+py -3.11 scripts/select_idsafe_checkpoint.py --config configs/idsafe_checkpoint_selection.yaml --selection-pack-view $selectionView --comparison-control-record $comparisonControl --candidate-bundle $candidateBundle --run-id $stagingRunId --output-root $stagingOutputRoot
+py -3.11 scripts/run_release_evidence.py --mode seal-selection-staging --run-id $stagingRunId --output-root $stagingOutputRoot --expected-git-revision $stagingHead --require-clean-source
 ```
 
-Expected: staging produces full-pack data audit, independent val-only view, val evaluation and selection inside one run root. It creates no global index, test ledger or test report. Artifacts record the exact config-lock SHA values; no candidate/fallback CLI override exists. If selection rejects, M2 remains blocked and no registry/profile is created.
+Expected: staging starts and ends on clean Commit A, produces full-pack data audit, external view digest/control record, val evaluation and selection inside one run root, then seals immutable `selection_staging_manifest.json`/`run_manifest.json`. Its `run_context` revision equals `$stagingHead`, dirty-content hash is canonical empty, and any later child append fails. It creates no global index, test ledger or test report. Artifacts record exact config-lock SHA values; no candidate/fallback CLI override exists. If selection rejects, M2 remains blocked and no registry/profile is created.
 
 - [ ] **Step 4: Finalize registry and new runner configs without touching frozen configs**
 
@@ -838,14 +856,20 @@ Document the exact IDs/hashes now present in finalized registry/runner configs, 
 
 ```powershell
 py -3.11 -m unittest discover tests
-py -3.11 scripts/health_check.py --profile core --run-id $stagingRunId --output-root $stagingOutputRoot --no-publish-latest
 git diff --check
 git add scripts/finalize_idsafe_release_profile.py tests/test_finalize_idsafe_release_profile.py configs/checkpoint_registry.yaml configs/serving_regression_public_v2_bytetrack_idsafe_v2.yaml configs/stream_stability_public_v2_bytetrack_idsafe_v2.yaml configs/multistream_stability_public_v2_bytetrack_idsafe_v2.yaml configs/release_profile_idsafe_v2.yaml configs/README.md README.md docs/STATUS.md docs/TESTING.md docs/CHECKPOINT_MATRIX.md docs/HANDOFF.md
 git diff --cached --check
 git commit -m "feat: 完成 idsafe registry 与正式 runner 闭环"
+$authorityHead = (git rev-parse HEAD).Trim()
+git diff --exit-code
+git diff --cached --exit-code
+git status --porcelain=v1 --untracked-files=all
+$coreRunId = "idsafe_core_{0}" -f (Get-Date).ToUniversalTime().ToString("yyyyMMddTHHmmssZ")
+$coreOutputRoot = "outputs/idsafe_preflight"
+py -3.11 scripts/health_check.py --profile core --run-id $coreRunId --output-root $coreOutputRoot --expected-git-revision $authorityHead --require-clean-source --no-publish-latest
 ```
 
-Expected: all tests and isolated core health pass; health/smoke write only new run-local components under `$stagingOutputRoot/$stagingRunId/` and do not mutate any legacy health, fixed diagnostics or `outputs/smoke_tests/latest_*` artifact. Commit B contains only registry finalizer, registry/new runner configs and docs. The three candidate-bound configs plus config-lock remain unchanged from Commit A; generated datasets, checkpoints, staging outputs and evidence remain ignored.
+Expected: unit tests pass before Commit B. Commit B contains only registry finalizer, registry/new runner configs and docs; the three candidate-bound configs plus config-lock remain unchanged from Commit A. Only after Commit B is clean does isolated core health start a fresh `$coreOutputRoot/$coreRunId/` bound to `$authorityHead`; it never appends to the already sealed `$stagingOutputRoot/$stagingRunId/`, and health/smoke do not mutate any legacy health, fixed diagnostics or `outputs/smoke_tests/latest_*` artifact. Generated datasets, checkpoints, staging outputs and evidence remain ignored.
 
 - [ ] **Step 7: Prove the authority revision and config lineage are clean**
 
