@@ -258,6 +258,110 @@ def _remove_directory_link(link: Path) -> None:
 
 
 class BuildDerivedMotionPackTest(unittest.TestCase):
+    def test_frame_sort_requires_exact_nonempty_unpadded_string_session_id(self) -> None:
+        valid = {
+            "session_id": "session",
+            "frame_index": 0,
+            "frame_timestamp": 0.0,
+        }
+        invalid_values = {
+            "missing": _MISSING,
+            "bool": True,
+            "number": 1,
+            "empty": "",
+            "blank": "   ",
+            "leading_whitespace": " session",
+            "trailing_whitespace": "session ",
+        }
+        for label, value in invalid_values.items():
+            row = dict(valid)
+            if value is _MISSING:
+                row.pop("session_id")
+            else:
+                row["session_id"] = value
+            with self.subTest(label=label), self.assertRaisesRegex(
+                (TypeError, ValueError),
+                "session_id",
+            ):
+                build_pack_module._frame_sort_key(row)
+
+    def test_frame_sort_requires_nonnegative_exact_integer_frame_index(self) -> None:
+        valid = {
+            "session_id": "session",
+            "frame_index": 0,
+            "frame_timestamp": 0.0,
+        }
+        invalid_values = {
+            "missing": _MISSING,
+            "bool": True,
+            "string": "0",
+            "float": 0.0,
+            "negative": -1,
+        }
+        for label, value in invalid_values.items():
+            row = dict(valid)
+            if value is _MISSING:
+                row.pop("frame_index")
+            else:
+                row["frame_index"] = value
+            with self.subTest(label=label), self.assertRaisesRegex(
+                (TypeError, ValueError),
+                "frame_index",
+            ):
+                build_pack_module._frame_sort_key(row)
+
+    def test_frame_sort_requires_nonnegative_finite_exact_numeric_timestamp(self) -> None:
+        valid = {
+            "session_id": "session",
+            "frame_index": 0,
+            "frame_timestamp": 0.0,
+        }
+        self.assertEqual(build_pack_module._frame_sort_key(valid)[2], 0.0)
+        integer_timestamp = {**valid, "frame_timestamp": 1}
+        self.assertEqual(build_pack_module._frame_sort_key(integer_timestamp)[2], 1)
+
+        invalid_values = {
+            "missing": _MISSING,
+            "bool": True,
+            "string": "0.0",
+            "none": None,
+            "negative": -0.1,
+            "nan": float("nan"),
+            "positive_infinity": float("inf"),
+            "negative_infinity": float("-inf"),
+        }
+        for label, value in invalid_values.items():
+            row = dict(valid)
+            if value is _MISSING:
+                row.pop("frame_timestamp")
+            else:
+                row["frame_timestamp"] = value
+            with self.subTest(label=label), self.assertRaisesRegex(
+                (TypeError, ValueError),
+                "frame_timestamp",
+            ):
+                build_pack_module._frame_sort_key(row)
+
+    def test_frame_and_sample_session_closure_uses_exact_uncoerced_identity(self) -> None:
+        invalid_values = (1, True, None, " session", "session ", "other")
+        for label in ("frame", "sample"):
+            with self.subTest(label=label, value="valid"):
+                build_pack_module._require_exact_session_closure(
+                    [{"session_id": "session"}],
+                    "session",
+                    label=label,
+                )
+            for value in invalid_values:
+                with self.subTest(label=label, value=value), self.assertRaisesRegex(
+                    ValueError,
+                    f"{label} session mismatch",
+                ):
+                    build_pack_module._require_exact_session_closure(
+                        [{"session_id": value}],
+                        "session",
+                        label=label,
+                    )
+
     def test_sample_sort_uses_numeric_target_frame_then_numeric_track_and_fails_closed(self) -> None:
         rows = [
             {
@@ -830,6 +934,110 @@ class BuildDerivedMotionPackTest(unittest.TestCase):
                 statistics_probe.assert_not_called()
                 self.assertFalse(target.exists())
 
+    def test_formal_rejects_yaml_changed_between_parse_and_first_snapshot(self) -> None:
+        for changed_input in ("recipe", "source_config"):
+            with self.subTest(changed_input=changed_input), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                config, source_config, _, target = _write_formal_pack_fixture(root)
+                victim = config if changed_input == "recipe" else source_config
+                original_capture = build_pack_module._capture_input_snapshot
+
+                def mutate_then_capture(*args: object, **kwargs: object) -> object:
+                    victim.write_bytes(victim.read_bytes() + b"\n# parse-snapshot-race\n")
+                    return original_capture(*args, **kwargs)
+
+                with patch.object(
+                    build_pack_module,
+                    "_capture_input_snapshot",
+                    side_effect=mutate_then_capture,
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "changed|snapshot|parsed"):
+                        build_derived_pack(config)
+
+                self.assertFalse(target.exists())
+                self.assertEqual(
+                    list(target.parent.glob(f".{target.name}.staging-*")),
+                    [],
+                )
+
+    def test_formal_rejects_frozen_frame_aba_between_snapshot_and_derivation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config, _, source_root, target = _write_formal_pack_fixture(root)
+            source_frames = source_root / "clips" / "clip_train" / "frames.jsonl"
+            original_bytes = source_frames.read_bytes()
+            changed_rows = [json.loads(line) for line in original_bytes.splitlines() if line]
+            changed_rows[0]["model_version"] = "aba_tampered_detector"
+            changed_bytes = b"".join(
+                json.dumps(row, ensure_ascii=False).encode("utf-8") + b"\n"
+                for row in changed_rows
+            )
+            original_read_bytes = Path.read_bytes
+            original_read_rows = build_pack_module._read_jsonl_rows
+            served_changed_snapshot = False
+
+            def aba_read_bytes(path: Path) -> bytes:
+                nonlocal served_changed_snapshot
+                if Path(path) == source_frames and not served_changed_snapshot:
+                    served_changed_snapshot = True
+                    return changed_bytes
+                return original_read_bytes(path)
+
+            def aba_read_rows(path: Path) -> list[dict[str, object]]:
+                if Path(path) != source_frames:
+                    return original_read_rows(path)
+                source_frames.write_bytes(changed_bytes)
+                try:
+                    return original_read_rows(path)
+                finally:
+                    source_frames.write_bytes(original_bytes)
+
+            with (
+                patch.object(build_pack_module.Path, "read_bytes", new=aba_read_bytes),
+                patch.object(build_pack_module, "_read_jsonl_rows", side_effect=aba_read_rows),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "changed|snapshot|frozen"):
+                    build_derived_pack(config)
+
+            self.assertEqual(source_frames.read_bytes(), original_bytes)
+            self.assertFalse(target.exists())
+            self.assertEqual(
+                list(target.parent.glob(f".{target.name}.staging-*")),
+                [],
+            )
+
+    def test_verify_rejects_recipe_source_config_or_frames_changed_before_return(self) -> None:
+        for changed_input in ("recipe", "source_config", "frames"):
+            with self.subTest(changed_input=changed_input), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                config, source_config, source_root, target = _write_formal_pack_fixture(root)
+                build_derived_pack(config)
+                victim = {
+                    "recipe": config,
+                    "source_config": source_config,
+                    "frames": source_root / "clips" / "clip_train" / "frames.jsonl",
+                }[changed_input]
+                original_scan = build_pack_module._scan_pack_tree_without_following_links
+
+                def mutate_after_final_tree_scan(path: Path) -> tuple[set[str], set[str]]:
+                    result = original_scan(path)
+                    victim.write_bytes(victim.read_bytes() + b"\n")
+                    return result
+
+                with patch.object(
+                    build_pack_module,
+                    "_scan_pack_tree_without_following_links",
+                    side_effect=mutate_after_final_tree_scan,
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "changed|snapshot|frozen"):
+                        build_derived_pack(config, verify_existing=True)
+
+                self.assertTrue(target.is_dir())
+                self.assertEqual(
+                    list(target.parent.glob(f".{target.name}.staging-*")),
+                    [],
+                )
+
     def test_formal_preflight_resolves_symlink_alias_before_accepting_target(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1204,6 +1412,69 @@ class BuildDerivedMotionPackTest(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "portable|path"):
                 build_pack_module._validate_portable_payload(
                     {"diagnostics": {"track_diagnostics": {"nested": value}}},
+                    forbidden_physical_paths=(),
+                )
+
+    def test_recursive_portable_payload_guard_rejects_host_and_staging_paths_in_keys(self) -> None:
+        bad_keys = (
+            r"C:\host\file.json",
+            "C:secret.json",
+            "C:folder/file.json",
+            r"\\server\share\file.json",
+            "/home/user/file.json",
+            "file:///C:/host/file.json",
+            "file:///home/user/file.json",
+            "error at /home/user/file.json",
+            "prefix C:/host/file.json",
+            ".idsafe_v2.staging-deadbeef/clips",
+        )
+        for nesting in ("top_level", "nested"):
+            for key in bad_keys:
+                payload = {key: "safe"} if nesting == "top_level" else {"outer": {key: "safe"}}
+                with self.subTest(nesting=nesting, key=key), self.assertRaisesRegex(
+                    ValueError,
+                    "portable|path.*key|key.*path",
+                ):
+                    build_pack_module._validate_portable_payload(
+                        payload,
+                        forbidden_physical_paths=(),
+                    )
+
+    def test_recursive_portable_payload_guard_rejects_embedded_host_paths_in_values(self) -> None:
+        bad_values = (
+            "file:///C:/host/file.json",
+            "file:///home/user/file.json",
+            "error at /home/user/file.json",
+            "prefix C:/host/file.json",
+            "C:secret.json",
+            "C:folder/file.json",
+        )
+        for value in bad_values:
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "portable|path"):
+                build_pack_module._validate_portable_payload(
+                    {"outer": {"nested": value}},
+                    forbidden_physical_paths=(),
+                )
+
+    def test_recursive_portable_payload_guard_allows_https_urls_in_keys_and_values(self) -> None:
+        url = "https://example.test/source/video?id=42"
+        build_pack_module._validate_portable_payload(
+            {"source_page": url, "nested": {url: "safe"}},
+            forbidden_physical_paths=(),
+        )
+
+    def test_recursive_portable_payload_guard_rejects_non_string_keys_with_location(self) -> None:
+        cases = (
+            ({1: "safe"}, r"\$"),
+            ({"outer": {True: "safe"}}, r"\$\['outer'\]"),
+        )
+        for payload, expected_location in cases:
+            with self.subTest(payload=payload), self.assertRaisesRegex(
+                TypeError,
+                rf"key.*{expected_location}|{expected_location}.*key",
+            ):
+                build_pack_module._validate_portable_payload(
+                    payload,
                     forbidden_physical_paths=(),
                 )
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -85,14 +86,19 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def _load_yaml(path: Path) -> Dict[str, Any]:
+def _load_yaml_snapshot(path: Path) -> tuple[Dict[str, Any], bytes]:
     import yaml
 
-    with path.open("r", encoding="utf-8") as fp:
-        payload = yaml.safe_load(fp) or {}
+    raw = path.read_bytes()
+    payload = yaml.safe_load(raw) or {}
     if not isinstance(payload, dict):
         raise ValueError(f"YAML root must be a mapping: {path}")
-    return dict(payload)
+    return dict(payload), raw
+
+
+def _load_yaml(path: Path) -> Dict[str, Any]:
+    payload, _raw = _load_yaml_snapshot(path)
+    return payload
 
 
 def _resolve_project_path(raw: str | Path) -> Path:
@@ -106,6 +112,10 @@ def _sha256(path: Path) -> str:
         for block in iter(lambda: fp.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def _sha256_bytes(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
 
 
 def _value(clip: Dict[str, Any], derived: Dict[str, Any], source: Dict[str, Any], key: str, default: Any) -> Any:
@@ -307,10 +317,45 @@ def _validate_portable_payload(
             continue
         forbidden.extend((raw.casefold(), raw.replace("\\", "/").casefold()))
 
+    def validate_text(value: str, current: str, *, kind: str) -> None:
+        normalized = value.replace("\\", "/")
+        folded = value.casefold()
+        normalized_folded = normalized.casefold()
+        embedded_drive = re.search(
+            r"(?<![A-Za-z0-9])[A-Za-z]:(?:[\\/]|[^\s/\\:]+)",
+            value,
+        )
+        embedded_posix = re.search(
+            r"(?:^|[\s'\"(=,:;])/(?!/)[A-Za-z0-9._~-]",
+            value,
+        )
+        embedded_unc = re.search(r"(?<!:)//[^/]", normalized)
+        looks_host_path = bool(
+            "\\" in value
+            or folded.startswith("file://")
+            or embedded_drive
+            or embedded_posix
+            or embedded_unc
+            or ".staging-" in folded
+        )
+        contains_physical = any(
+            candidate and (candidate in folded or candidate in normalized_folded)
+            for candidate in forbidden
+        )
+        if looks_host_path or contains_physical:
+            raise ValueError(f"non-portable path-like {kind} at {current}: {value!r}")
+
     def visit(value: object, current: str) -> None:
         if isinstance(value, Mapping):
             for key, nested in value.items():
-                visit(nested, f"{current}.{key}")
+                if type(key) is not str:
+                    raise TypeError(
+                        f"canonical JSON object key at {current} must be a string, "
+                        f"got {type(key).__name__}"
+                    )
+                key_location = f"{current}[{key!r}]"
+                validate_text(key, key_location, kind="key")
+                visit(nested, key_location)
             return
         if isinstance(value, (list, tuple)):
             for index, nested in enumerate(value):
@@ -318,21 +363,7 @@ def _validate_portable_payload(
             return
         if not isinstance(value, str):
             return
-        normalized = value.replace("\\", "/")
-        folded = value.casefold()
-        normalized_folded = normalized.casefold()
-        looks_host_path = bool(
-            "\\" in value
-            or value.startswith(("/", "//", "\\\\"))
-            or re.match(r"^[A-Za-z]:(?:[\\/]|$)", value)
-            or ".staging-" in value.casefold()
-        )
-        contains_physical = any(
-            candidate and (candidate in folded or candidate in normalized_folded)
-            for candidate in forbidden
-        )
-        if looks_host_path or contains_physical:
-            raise ValueError(f"non-portable path-like value at {current}: {value!r}")
+        validate_text(value, current, kind="value")
 
     visit(payload, location)
 
@@ -375,10 +406,25 @@ def _write_canonical_json(
 
 
 def _frame_sort_key(row: Mapping[str, Any]) -> tuple[object, ...]:
+    session_id = row.get("session_id")
+    frame_index = row.get("frame_index")
+    frame_timestamp = row.get("frame_timestamp")
+    if type(session_id) is not str:
+        raise TypeError("frame session_id must be an exact string")
+    if not session_id or session_id != session_id.strip():
+        raise ValueError("frame session_id must be non-empty without surrounding whitespace")
+    if type(frame_index) is not int:
+        raise TypeError("frame frame_index must be an exact integer")
+    if frame_index < 0:
+        raise ValueError("frame frame_index must be >= 0")
+    if type(frame_timestamp) not in (int, float):
+        raise TypeError("frame frame_timestamp must be an exact integer or float")
+    if not math.isfinite(frame_timestamp) or frame_timestamp < 0:
+        raise ValueError("frame frame_timestamp must be finite and >= 0")
     return (
-        str(row.get("session_id", "")),
-        int(row.get("frame_index", -1)),
-        float(row.get("frame_timestamp", 0.0)),
+        session_id,
+        frame_index,
+        frame_timestamp,
         _canonical_json_bytes(dict(row)).rstrip(b"\n"),
     )
 
@@ -411,17 +457,33 @@ def _sample_sort_key(row: Mapping[str, Any]) -> tuple[object, ...]:
     )
 
 
-def _read_jsonl_rows(path: Path) -> list[dict[str, Any]]:
+def _require_exact_session_closure(
+    rows: Iterable[Mapping[str, Any]],
+    session_id: str,
+    *,
+    label: str,
+) -> None:
+    for row in rows:
+        actual = row.get("session_id")
+        if type(actual) is not str or actual != session_id:
+            raise ValueError(f"{label} session mismatch: {session_id}")
+
+
+def _read_jsonl_rows_from_bytes(raw: bytes, path: Path) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    with path.open("r", encoding="utf-8-sig", newline=None) as fp:
-        for line_number, line in enumerate(fp, start=1):
-            if not line.strip():
-                continue
-            value = json.loads(line)
-            if type(value) is not dict:
-                raise ValueError(f"JSONL row must be an object: {path}:{line_number}")
-            rows.append(dict(value))
+    text = raw.decode("utf-8-sig")
+    for line_number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        value = json.loads(line)
+        if type(value) is not dict:
+            raise ValueError(f"JSONL row must be an object: {path}:{line_number}")
+        rows.append(dict(value))
     return rows
+
+
+def _read_jsonl_rows(path: Path) -> list[dict[str, Any]]:
+    return _read_jsonl_rows_from_bytes(path.read_bytes(), path)
 
 
 def _canonical_jsonl_bytes(
@@ -625,11 +687,17 @@ def _capture_input_snapshot(
     source_config_path: Path,
     source_root: Path,
     clips: Sequence[Dict[str, Any]],
-) -> dict[Path, str]:
-    snapshot = {
-        config_path: _sha256(config_path),
-        source_config_path: _sha256(source_config_path),
-    }
+    *,
+    parsed_yaml_bytes: Mapping[Path, bytes],
+) -> dict[Path, bytes]:
+    snapshot: dict[Path, bytes] = {}
+    for path in (config_path, source_config_path):
+        expected = parsed_yaml_bytes.get(path)
+        if type(expected) is not bytes:
+            raise TypeError(f"parsed YAML snapshot must contain exact bytes for {path}")
+        if not path.is_file() or path.read_bytes() != expected:
+            raise RuntimeError(f"parsed YAML input changed before snapshot: {path}")
+        snapshot[path] = expected
     seen: set[str] = set()
     for clip in sorted(clips, key=_clip_session_id):
         session_id = _portable_component(_clip_session_id(clip), label="session_id")
@@ -639,16 +707,18 @@ def _capture_input_snapshot(
         frames = source_root / "clips" / session_id / "frames.jsonl"
         if not frames.is_file():
             raise FileNotFoundError(f"source frames not found: {frames}")
-        snapshot[frames] = _sha256(frames)
+        snapshot[frames] = frames.read_bytes()
     return snapshot
 
 
 def _assert_input_snapshot(snapshot: object) -> None:
     if type(snapshot) is not dict:
         raise TypeError("input snapshot must be a mapping")
-    for raw_path, expected_hash in snapshot.items():
+    for raw_path, expected_bytes in snapshot.items():
         path = Path(raw_path)
-        if not path.is_file() or _sha256(path) != expected_hash:
+        if type(expected_bytes) is not bytes:
+            raise TypeError(f"input snapshot must contain exact bytes for {path}")
+        if not path.is_file() or path.read_bytes() != expected_bytes:
             raise RuntimeError(f"source input changed before publication: {path}")
 
 
@@ -797,13 +867,7 @@ def _summarize_formal_track_diagnostics(
     }
 
 
-def _object_record(
-    logical_path: str,
-    physical_path: Path,
-    rows: int,
-    *,
-    schema: str,
-) -> dict[str, Any]:
+def _canonical_logical_path(logical_path: str) -> str:
     if type(logical_path) is not str or not logical_path or "\\" in logical_path:
         raise ValueError(f"logical path must be portable and relative: {logical_path!r}")
     pure = PurePosixPath(logical_path)
@@ -814,8 +878,34 @@ def _object_record(
         or re.match(r"^[A-Za-z]:(?:/|$)", logical_path)
     ):
         raise ValueError(f"logical path must be canonical and relative: {logical_path!r}")
+    return pure.as_posix()
+
+
+def _object_record_from_bytes(
+    logical_path: str,
+    raw: bytes,
+    rows: int,
+    *,
+    schema: str,
+) -> dict[str, Any]:
     return {
-        "logical_path": pure.as_posix(),
+        "logical_path": _canonical_logical_path(logical_path),
+        "row_count": int(rows),
+        "schema": str(schema),
+        "sha256": _sha256_bytes(raw),
+        "size_bytes": len(raw),
+    }
+
+
+def _object_record(
+    logical_path: str,
+    physical_path: Path,
+    rows: int,
+    *,
+    schema: str,
+) -> dict[str, Any]:
+    return {
+        "logical_path": _canonical_logical_path(logical_path),
         "row_count": int(rows),
         "schema": str(schema),
         "sha256": _sha256(physical_path),
@@ -823,7 +913,12 @@ def _object_record(
     }
 
 
-def _logical_input_record(path: Path, *, schema: str) -> dict[str, Any]:
+def _logical_input_record_from_bytes(
+    path: Path,
+    raw: bytes,
+    *,
+    schema: str,
+) -> dict[str, Any]:
     resolved = path.resolve(strict=True)
     try:
         relative = resolved.relative_to(PROJECT_ROOT)
@@ -831,10 +926,19 @@ def _logical_input_record(path: Path, *, schema: str) -> dict[str, Any]:
         logical_path = _portable_component(resolved.name, label="external input basename")
     else:
         logical_path = PurePosixPath(*relative.parts).as_posix()
-    return _object_record(
+    return _object_record_from_bytes(
         logical_path,
-        resolved,
+        raw,
         1,
+        schema=schema,
+    )
+
+
+def _logical_input_record(path: Path, *, schema: str) -> dict[str, Any]:
+    resolved = path.resolve(strict=True)
+    return _logical_input_record_from_bytes(
+        resolved,
+        resolved.read_bytes(),
         schema=schema,
     )
 
@@ -845,13 +949,18 @@ def _verify_logical_input_record(
     path: Path,
     schema: str,
     label: str,
+    raw: bytes | None = None,
 ) -> dict[str, Any]:
     actual = _require_exact_keys(
         record,
         {"logical_path", "row_count", "schema", "sha256", "size_bytes"},
         label=label,
     )
-    expected = _logical_input_record(path, schema=schema)
+    expected = (
+        _logical_input_record(path, schema=schema)
+        if raw is None
+        else _logical_input_record_from_bytes(path, raw, schema=schema)
+    )
     for integer_key in ("row_count", "size_bytes"):
         if type(actual[integer_key]) is not int:
             raise ValueError(f"{label}.{integer_key} must be an exact integer")
@@ -871,7 +980,7 @@ def _build_formal_clip_v2(
     source_root: Path,
     staging_root: Path,
     tracker_contract: Dict[str, object],
-    input_snapshot: Mapping[Path, str],
+    input_snapshot: Mapping[Path, bytes],
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     session_id = _portable_component(_clip_session_id(clip), label="session_id")
     source_frames = source_root / "clips" / session_id / "frames.jsonl"
@@ -886,7 +995,8 @@ def _build_formal_clip_v2(
     diagnostics_path = staging_root / Path(*PurePosixPath(diagnostics_logical).parts)
     forbidden_paths = (source_root, staging_root)
 
-    source_rows = _read_jsonl_rows(source_frames)
+    source_bytes = input_snapshot[source_frames]
+    source_rows = _read_jsonl_rows_from_bytes(source_bytes, source_frames)
     frame_rows = _write_canonical_jsonl(
         frames_path,
         source_rows,
@@ -946,9 +1056,9 @@ def _build_formal_clip_v2(
         "session_id": session_id,
         "usage": usage,
         "scene_tags": sorted(clip["scene_tags"]),
-        "source_frames": _object_record(
+        "source_frames": _object_record_from_bytes(
             frames_logical,
-            source_frames,
+            source_bytes,
             len(source_rows),
             schema="frame_detections_jsonl_v1",
         ),
@@ -980,7 +1090,7 @@ def _build_formal_manifest_v2(
     clips: list[Dict[str, Any]],
     context: Mapping[str, Any],
     tracker_contract: Dict[str, object],
-    input_snapshot: Mapping[Path, str],
+    input_snapshot: Mapping[Path, bytes],
     staging: Path,
     staging_nonce: str,
     include_qualitative: bool,
@@ -1013,16 +1123,18 @@ def _build_formal_manifest_v2(
         "schema_version": 2,
         "logical_root": context["logical_root"],
         "name": str(derived_pack.get("name") or context["logical_root"]),
-        "recipe": _logical_input_record(
+        "recipe": _logical_input_record_from_bytes(
             config_path,
+            input_snapshot[config_path],
             schema="derived_pack_recipe_yaml_v1",
         ),
         "tracker_type": "byte_track",
         "tracker_contract": dict(tracker_contract),
         "source_pack": {
             "name": str(source_pack.get("name", source_config_path.stem)),
-            "config": _logical_input_record(
+            "config": _logical_input_record_from_bytes(
                 source_config_path,
+                input_snapshot[source_config_path],
                 schema="source_pack_config_yaml_v1",
             ),
         },
@@ -1170,6 +1282,7 @@ def _verify_formal_pack_v2(
     clips: list[Dict[str, Any]],
     context: Mapping[str, Any],
     tracker_contract: Dict[str, object],
+    input_snapshot: Mapping[Path, bytes],
     include_qualitative: bool,
 ) -> dict[str, Any]:
     target: Path = context["canonical_target"]
@@ -1212,6 +1325,7 @@ def _verify_formal_pack_v2(
         path=config_path,
         schema="derived_pack_recipe_yaml_v1",
         label="recipe",
+        raw=input_snapshot[config_path],
     )
     if manifest["tracker_type"] != "byte_track":
         raise ValueError("manifest tracker_type mismatch")
@@ -1230,6 +1344,7 @@ def _verify_formal_pack_v2(
         path=source_config_path,
         schema="source_pack_config_yaml_v1",
         label="source_pack.config",
+        raw=input_snapshot[source_config_path],
     )
     envelope = _require_exact_keys(
         envelope,
@@ -1325,14 +1440,15 @@ def _verify_formal_pack_v2(
             raise ValueError(f"source frames logical path mismatch: {session_id}")
         if source_inventory["schema"] != "frame_detections_jsonl_v1":
             raise ValueError(f"source frames schema mismatch: {session_id}")
-        if not source_frames.is_file() or source_inventory["sha256"] != _sha256(source_frames):
+        source_bytes = input_snapshot[source_frames]
+        if source_inventory["sha256"] != _sha256_bytes(source_bytes):
             raise ValueError(f"source frames SHA-256 mismatch: {session_id}")
         if (
             type(source_inventory["size_bytes"]) is not int
-            or source_inventory["size_bytes"] != source_frames.stat().st_size
+            or source_inventory["size_bytes"] != len(source_bytes)
         ):
             raise ValueError(f"source frames size mismatch: {session_id}")
-        source_rows = _read_jsonl_rows(source_frames)
+        source_rows = _read_jsonl_rows_from_bytes(source_bytes, source_frames)
         if (
             type(source_inventory["row_count"]) is not int
             or source_inventory["row_count"] != len(source_rows)
@@ -1422,10 +1538,8 @@ def _verify_formal_pack_v2(
             )
         expected_files.update((frames_logical, samples_logical, diagnostics_logical))
         expected_directories.add(_logical_object_path("clips", session_id))
-        if any(str(row.get("session_id", "")) != session_id for row in frame_rows):
-            raise ValueError(f"frame session mismatch: {session_id}")
-        if any(str(row.get("session_id", "")) != session_id for row in sample_rows):
-            raise ValueError(f"sample session mismatch: {session_id}")
+        _require_exact_session_closure(frame_rows, session_id, label="frame")
+        _require_exact_session_closure(sample_rows, session_id, label="sample")
         if clip["status"] != "derived_from_frozen_frames":
             raise ValueError(f"clip status mismatch: {session_id}")
         if include_qualitative or expected_usage.lower() != "qualitative_only":
@@ -1463,6 +1577,7 @@ def _verify_formal_pack_v2(
             f"directories={sorted(actual_directories)} "
             f"expected_directories={sorted(expected_directories)}"
         )
+    _assert_input_snapshot(input_snapshot)
     return {
         **manifest,
         "verified_existing": True,
@@ -1477,6 +1592,7 @@ def _run_formal_pack_v2(
     source_pack: Dict[str, Any],
     derived_pack: Dict[str, Any],
     clips: list[Dict[str, Any]],
+    parsed_yaml_bytes: Mapping[Path, bytes],
     include_qualitative: bool,
     mode: str,
 ) -> dict[str, Any]:
@@ -1494,6 +1610,7 @@ def _run_formal_pack_v2(
         source_config_path,
         context["source_root"],
         clips,
+        parsed_yaml_bytes=parsed_yaml_bytes,
     )
     if mode == "dry_run":
         return {
@@ -1510,9 +1627,14 @@ def _run_formal_pack_v2(
             "clips": [
                 {
                     "session_id": _clip_session_id(clip),
-                    "source_frames_sha256": input_snapshot[
-                        context["source_root"] / "clips" / _clip_session_id(clip) / "frames.jsonl"
-                    ],
+                    "source_frames_sha256": _sha256_bytes(
+                        input_snapshot[
+                            context["source_root"]
+                            / "clips"
+                            / _clip_session_id(clip)
+                            / "frames.jsonl"
+                        ]
+                    ),
                 }
                 for clip in sorted(clips, key=_clip_session_id)
             ],
@@ -1527,6 +1649,7 @@ def _run_formal_pack_v2(
             clips=clips,
             context=context,
             tracker_contract=tracker_contract,
+            input_snapshot=input_snapshot,
             include_qualitative=include_qualitative,
         )
 
@@ -1748,7 +1871,7 @@ def build_derived_pack(
     if dry_run and verify_existing:
         raise ValueError("dry_run and verify_existing are mutually exclusive")
     config_path = config_path.resolve()
-    config = _load_yaml(config_path)
+    config, config_bytes = _load_yaml_snapshot(config_path)
     derived_pack = dict(config.get("derived_pack") or {})
     if not derived_pack:
         raise ValueError(f"missing derived_pack mapping in {config_path}")
@@ -1756,7 +1879,7 @@ def build_derived_pack(
     if not source_config_raw:
         raise ValueError("derived_pack.source_pack_config is required")
     source_config_path = _resolve_project_path(source_config_raw)
-    source_config = _load_yaml(source_config_path)
+    source_config, source_config_bytes = _load_yaml_snapshot(source_config_path)
     source_pack = dict(source_config.get("pack") or {})
     clips = list(source_config.get("clips") or [])
     if not clips:
@@ -1773,6 +1896,10 @@ def build_derived_pack(
             source_pack=source_pack,
             derived_pack=derived_pack,
             clips=clips,
+            parsed_yaml_bytes={
+                config_path: config_bytes,
+                source_config_path: source_config_bytes,
+            },
             include_qualitative=include_qualitative,
             mode=mode,
         )
