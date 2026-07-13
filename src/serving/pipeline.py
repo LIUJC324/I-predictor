@@ -143,13 +143,14 @@ class MotionPredictionPipeline:
         try:
             self.tracker.update(frame)
             active_tracks = self.tracker.active_tracks()
-            predictions: List[TrajectoryPrediction] = []
+            histories: List[List[TrackObservation]] = []
             with self.torch.no_grad():
                 for track in active_tracks.values():
                     history = track.recent_observations()
                     if not history:
                         continue
-                    predictions.append(self._predict_track(history))
+                    histories.append(history)
+                predictions = self._predict_tracks(histories)
         except Exception:
             self.lifecycle.record_processing_failure()
             self.tracker.reset()
@@ -162,71 +163,143 @@ class MotionPredictionPipeline:
         return predictions
 
     def _predict_track(self, history: List[TrackObservation]) -> TrajectoryPrediction:
-        last = history[-1]
-        status = self._prediction_status(history)
-        history_points = [[float(item.center_x), float(item.center_y)] for item in history[-self.config.history_size:]]
-        quality = self._quality_diagnostics(last)
-        if status != "ok":
-            history_points_out = self._history_points_for_output(history_points, last)
-            return TrajectoryPrediction(
-                track_id=last.track_id,
-                future_points=[],
-                coordinate_frame=self.coordinate_frame,
-                prediction_status=status,
-                history_points=history_points_out,
-                quality_diagnostics=quality,
-                metadata=self._metadata(last),
+        return self._predict_tracks([history])[0]
+
+    def _predict_tracks(
+        self,
+        histories: List[List[TrackObservation]],
+    ) -> List[TrajectoryPrediction]:
+        predictions: List[TrajectoryPrediction | None] = [None] * len(histories)
+        prepared: List[
+            tuple[
+                int,
+                TrackObservation,
+                List[List[float]],
+                dict[str, float],
+                Any,
+                Optional[tuple[float, float, float]],
+                Any,
+            ]
+        ] = []
+
+        for index, history in enumerate(histories):
+            last = history[-1]
+            status = self._prediction_status(history)
+            history_points = [
+                [float(item.center_x), float(item.center_y)]
+                for item in history[-self.config.history_size:]
+            ]
+            quality = self._quality_diagnostics(last)
+            if status != "ok":
+                predictions[index] = TrajectoryPrediction(
+                    track_id=last.track_id,
+                    future_points=[],
+                    coordinate_frame=self.coordinate_frame,
+                    prediction_status=status,
+                    history_points=self._history_points_for_output(history_points, last),
+                    quality_diagnostics=quality,
+                    metadata=self._metadata(last),
+                )
+                continue
+
+            input_history = history[-self.config.history_size:]
+            history_states, ego_ref = self._encode_history_states(input_history)
+            quality_features = self._encode_quality_features(input_history[-1])
+            prepared.append(
+                (
+                    index,
+                    last,
+                    history_points,
+                    quality,
+                    history_states,
+                    ego_ref,
+                    quality_features,
+                )
             )
 
-        input_history = history[-self.config.history_size:]
-        history_states, ego_ref = self._encode_history_states(input_history)
-        quality_features = self._encode_quality_features(input_history[-1])
+        if not prepared:
+            return [prediction for prediction in predictions if prediction is not None]
+
+        history_states = self.torch.cat([item[4] for item in prepared], dim=0)
+        quality_features = self.torch.cat([item[6] for item in prepared], dim=0)
+        batch_size = len(prepared)
         spatial_tensor = self.torch.zeros(
-            (1, self.spatial_channels, self.spatial_size, self.spatial_size),
+            (batch_size, self.spatial_channels, self.spatial_size, self.spatial_size),
             dtype=self.torch.float32,
             device=self.device,
         )
-        recent_error = self.torch.zeros((1, 4), dtype=self.torch.float32, device=self.device)
+        recent_error = self.torch.zeros((batch_size, 4), dtype=self.torch.float32, device=self.device)
         output = self.model_runtime.forward(
             history_states=history_states.to(self.device),
             spatial_tensor=spatial_tensor,
             quality_features=quality_features.to(self.device),
             recent_error=recent_error,
         )
-        points = output.future_points[0].detach().float().cpu().numpy()
-        velocities = output.future_velocities[0].detach().float().cpu().numpy()
-        uncertainty = output.uncertainty[0].detach().float().cpu().numpy()
-        points = np.nan_to_num(points, nan=0.0, posinf=0.0, neginf=0.0)
-        if self.agent_centric and self.coordinate_frame in {"pixel", "ground_plane"} and ego_ref is not None:
-            points = self._local_to_pixel(points, *ego_ref)
-        point_rows = [[float(x), float(y)] for x, y in points[:, :2]]
-        if self.coordinate_frame == "ground_plane":
-            point_rows = self._project_if_needed(point_rows)
-            history_points = self._project_if_needed(history_points)
-        elif self.coordinate_frame == "agent_centric":
-            if not self.agent_centric:
-                point_rows = self._pixel_to_last_agent(point_rows, last)
-            history_points = self._pixel_to_last_agent(history_points, last)
-        else:
-            history_points = self._project_if_needed(history_points)
-        mean_uncertainty = float(np.mean(uncertainty)) if uncertainty.size else 0.0
-        prediction_status = (
-            "high_uncertainty"
-            if self.config.max_mean_uncertainty > 0 and mean_uncertainty > self.config.max_mean_uncertainty
-            else "ok"
-        )
-        return TrajectoryPrediction(
-            track_id=last.track_id,
-            future_points=point_rows if prediction_status == "ok" else [],
-            future_velocities=[[float(x), float(y)] for x, y in velocities[:, :2]],
-            fusion_weights={key: float(value[0].detach().float().cpu().item()) for key, value in output.fusion_weights.items()},
-            uncertainty=[float(v) for v in uncertainty.tolist()],
-            coordinate_frame=self.coordinate_frame,
-            prediction_status=prediction_status,
-            history_points=history_points,
-            quality_diagnostics={**quality, "mean_uncertainty": mean_uncertainty},
-            metadata=self._metadata(last),
-        )
+        points_batch = output.future_points.detach().float().cpu().numpy()
+        velocities_batch = output.future_velocities.detach().float().cpu().numpy()
+        uncertainty_batch = output.uncertainty.detach().float().cpu().numpy()
+        fusion_weights_batch = {
+            key: value.detach().float().cpu().numpy()
+            for key, value in output.fusion_weights.items()
+        }
+
+        for batch_index, prepared_item in enumerate(prepared):
+            index, last, history_points, quality, _, ego_ref, _ = prepared_item
+            points = np.nan_to_num(
+                points_batch[batch_index],
+                nan=0.0,
+                posinf=0.0,
+                neginf=0.0,
+            )
+            velocities = velocities_batch[batch_index]
+            uncertainty = uncertainty_batch[batch_index]
+            if (
+                self.agent_centric
+                and self.coordinate_frame in {"pixel", "ground_plane"}
+                and ego_ref is not None
+            ):
+                points = self._local_to_pixel(points, *ego_ref)
+            point_rows = [[float(x), float(y)] for x, y in points[:, :2]]
+            if self.coordinate_frame == "ground_plane":
+                point_rows = self._project_if_needed(point_rows)
+                history_points = self._project_if_needed(history_points)
+            elif self.coordinate_frame == "agent_centric":
+                if not self.agent_centric:
+                    point_rows = self._pixel_to_last_agent(point_rows, last)
+                history_points = self._pixel_to_last_agent(history_points, last)
+            else:
+                history_points = self._project_if_needed(history_points)
+            mean_uncertainty = float(np.mean(uncertainty)) if uncertainty.size else 0.0
+            prediction_status = (
+                "high_uncertainty"
+                if (
+                    self.config.max_mean_uncertainty > 0
+                    and mean_uncertainty > self.config.max_mean_uncertainty
+                )
+                else "ok"
+            )
+            predictions[index] = TrajectoryPrediction(
+                track_id=last.track_id,
+                future_points=point_rows if prediction_status == "ok" else [],
+                future_velocities=[
+                    [float(x), float(y)]
+                    for x, y in velocities[:, :2]
+                ],
+                fusion_weights={
+                    key: float(values[batch_index])
+                    for key, values in fusion_weights_batch.items()
+                },
+                uncertainty=[float(v) for v in uncertainty.tolist()],
+                coordinate_frame=self.coordinate_frame,
+                prediction_status=prediction_status,
+                history_points=history_points,
+                quality_diagnostics={**quality, "mean_uncertainty": mean_uncertainty},
+                metadata=self._metadata(last),
+            )
+
+        if any(prediction is None for prediction in predictions):
+            raise RuntimeError("batch prediction left an unfilled result slot")
+        return [prediction for prediction in predictions if prediction is not None]
 
     def _prediction_status(self, history: List[TrackObservation]) -> str:
         if len(history) < int(self.config.history_size):
