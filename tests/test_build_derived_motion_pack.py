@@ -16,6 +16,10 @@ from src.tracking.byte_track import get_byte_track_contract
 _MISSING = object()
 
 
+class _SentinelCalled(Exception):
+    pass
+
+
 def _write_frames(path: Path, session_id: str, count: int = 12) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as fp:
@@ -170,12 +174,21 @@ class BuildDerivedMotionPackTest(unittest.TestCase):
 
     def test_formal_pack_rejects_any_clip_tracker_or_lifecycle_override_before_writes(self) -> None:
         overrides = {
+            "expected_tracker_contract": get_byte_track_contract(),
+            "tracker_contract": {"tracker_type": "byte_track"},
             "tracker_type": "byte_track",
             "byte_track_buffer": 30,
             "tracker_params": {"byte_track_buffer": 30},
+            "tracker_parameters": {"byte_track_buffer": 30},
+            "tracker_config": {"byte_track_buffer": 30},
+            "byte_track": {"buffer": 30},
+            "sort": {"max_age": 30},
+            "center_fallback": {"distance": 0.0},
+            "tracking": {"tracker_type": "byte_track"},
             "max_missed_frames": 6,
             "min_track_age": 1,
             "lifecycle": {"max_missed_frames": 6},
+            "lifecycle_params": {"max_missed_frames": 6},
         }
         for key, value in overrides.items():
             with self.subTest(key=key), tempfile.TemporaryDirectory() as tmp:
@@ -184,8 +197,34 @@ class BuildDerivedMotionPackTest(unittest.TestCase):
                     expected_tracker_contract=get_byte_track_contract(),
                     clip_overrides={key: value},
                 )
-                with self.assertRaisesRegex(ValueError, "clip.*override"):
-                    build_derived_pack(derived_config)
+                with (
+                    patch.object(
+                        build_pack_module,
+                        "get_byte_track_contract",
+                        side_effect=_SentinelCalled("contract resolved"),
+                    ) as contract_probe,
+                    patch.object(
+                        build_pack_module,
+                        "build_samples",
+                        side_effect=_SentinelCalled("tracker constructed"),
+                    ) as tracker_probe,
+                    patch.object(
+                        build_pack_module.Path,
+                        "mkdir",
+                        side_effect=_SentinelCalled("output write started"),
+                    ) as write_probe,
+                ):
+                    try:
+                        build_derived_pack(derived_config)
+                    except _SentinelCalled as exc:
+                        self.fail(f"override validation ran too late: {exc}")
+                    except ValueError as exc:
+                        self.assertRegex(str(exc), "clip.*override")
+                    else:
+                        self.fail("formal clip override must be rejected")
+                contract_probe.assert_not_called()
+                tracker_probe.assert_not_called()
+                write_probe.assert_not_called()
                 self.assertFalse(output_root.exists())
 
     def test_legacy_recipe_does_not_resolve_or_record_formal_contract(self) -> None:

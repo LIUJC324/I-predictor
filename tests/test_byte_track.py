@@ -154,6 +154,49 @@ class ByteTrackManagerTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, r"lap>=0\.5\.12"):
                 byte_track_module.get_byte_track_contract()
 
+    def test_contract_rejects_unknown_or_malformed_lap_version_syntax(self) -> None:
+        for invalid_version in ("0.5.12unknown", "garbage"):
+            with self.subTest(invalid_version=invalid_version):
+                versions = {"ultralytics": "8.4.37", "lap": invalid_version}
+                with patch.object(
+                    byte_track_module.metadata,
+                    "version",
+                    side_effect=lambda package: versions[package],
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "invalid package version"):
+                        byte_track_module.get_byte_track_contract()
+
+    def test_contract_accepts_whitelisted_final_post_and_local_lap_versions(self) -> None:
+        for valid_version in ("0.5.12", "0.5.12.post1", "0.5.12+local.1"):
+            with self.subTest(valid_version=valid_version):
+                versions = {"ultralytics": "8.4.37", "lap": valid_version}
+                with patch.object(
+                    byte_track_module.metadata,
+                    "version",
+                    side_effect=lambda package: versions[package],
+                ):
+                    contract = byte_track_module.get_byte_track_contract()
+                self.assertEqual(contract["assignment_package_version"], valid_version)
+
+    def test_contract_treats_same_release_prerelease_as_below_minimum(self) -> None:
+        for prerelease in (
+            "0.5.12a1",
+            "0.5.12alpha1",
+            "0.5.12b1",
+            "0.5.12beta1",
+            "0.5.12rc1",
+            "0.5.12.dev1",
+        ):
+            with self.subTest(prerelease=prerelease):
+                versions = {"ultralytics": "8.4.37", "lap": prerelease}
+                with patch.object(
+                    byte_track_module.metadata,
+                    "version",
+                    side_effect=lambda package: versions[package],
+                ):
+                    with self.assertRaisesRegex(RuntimeError, r"lap>=0\.5\.12"):
+                        byte_track_module.get_byte_track_contract()
+
     def test_contract_fails_closed_if_instance_scoped_behavior_is_disabled(self) -> None:
         with patch.object(byte_track_module, "BYTE_TRACK_INSTANCE_SCOPED_IDS", False):
             with self.assertRaisesRegex(RuntimeError, "instance-scoped"):

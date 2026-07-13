@@ -32,13 +32,26 @@ def _installed_package_version(package: str) -> str:
 
 
 def _numeric_release(version: str) -> tuple[tuple[int, ...], bool]:
-    match = re.fullmatch(r"\s*[vV]?(\d+(?:\.\d+)*)(.*)\s*", version)
+    match = re.fullmatch(
+        r"""
+        \s*[vV]?
+        (?P<release>\d+(?:\.\d+)*)
+        (?P<prerelease>
+            (?:[-_.]?(?:alpha|beta|preview|pre|rc|a|b)\d+)?
+        )
+        (?P<postrelease>(?:[-_.]?post\d+)?)
+        (?P<devrelease>(?:[-_.]?dev\d+)?)
+        (?P<local>(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?)
+        \s*
+        """,
+        version,
+        flags=re.IGNORECASE | re.VERBOSE,
+    )
     if match is None:
         raise RuntimeError(f"invalid package version: {version!r}")
-    release = tuple(int(part) for part in match.group(1).split("."))
-    suffix = match.group(2).lstrip("._-").lower()
+    release = tuple(int(part) for part in match.group("release").split("."))
     is_prerelease = bool(
-        re.match(r"(?:a|alpha|b|beta|rc|pre|preview|dev)(?:\d|\.|$)", suffix)
+        match.group("prerelease") or match.group("devrelease")
     )
     return release, is_prerelease
 

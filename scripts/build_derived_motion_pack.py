@@ -34,7 +34,16 @@ from src.tracking.tracker import normalize_tracker_type  # noqa: E402
 
 _FORMAL_CLIP_TRACKER_KEYS = frozenset(
     {
+        "byte_track",
+        "center_fallback",
+        "expected_tracker_contract",
+        "sort",
         "tracker",
+        "tracker_config",
+        "tracker_contract",
+        "tracker_parameters",
+        "tracker_params",
+        "tracking",
         "lifecycle",
         "max_history",
         "max_missed_frames",
@@ -45,6 +54,7 @@ _FORMAL_CLIP_TRACKER_KEYS = frozenset(
 )
 _FORMAL_CLIP_TRACKER_PREFIXES = (
     "tracker_",
+    "tracking_",
     "lifecycle_",
     "byte_track_",
     "sort_",
