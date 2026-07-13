@@ -383,13 +383,17 @@ Task 4 emits exactly one canonical initial-state object containing `initial_stat
 
 - [ ] **Step 2: Write failing comparison and state tests**
 
-Create tracked `configs/idsafe_legacy_inventory_lock.yaml` as the only safe projection of the historical `public_video_v2_bytetrack` pack. It has no timestamp or physical path and contains exact object records `{logical_path, sha256, size_bytes, row_count, schema}` for source config, old pack manifest, merged samples, old split manifest and every aggregate split; split records additionally bind exact `usage`, and an exact `session_usage` mapping covers all ten declared sessions. Freeze these already-verified aggregate values without parsing the old manifests again:
+Create tracked `configs/idsafe_legacy_inventory_lock.yaml` as the only safe projection of the historical `public_video_v2_bytetrack` pack. It has no timestamp or physical path and contains exact object records `{logical_path, sha256, size_bytes, row_count, schema}` for source config, historical derivation recipe, old pack manifest, merged samples, old split manifest, every aggregate split and exactly ten old pack-local frozen-frame files; split records additionally bind exact `usage`, and an exact `session_usage` mapping covers all ten declared sessions. Freeze these already-verified aggregate values without parsing the old manifests again:
 
 ```text
 configs/public_video_v2.yaml
   size_bytes=4740
   sha256=aea7c8bb643660aa7a6173ec81b9b1d47095d7c015c9bb07fe2b192f3b392466
   row_count=1, schema=source_pack_config_yaml_v1
+configs/public_video_v2_bytetrack.yaml
+  size_bytes=985
+  sha256=7d770f1dc7567881b2d405dc1553f9d2c6cb8d6d51473e06f03f9bd6fe685437
+  row_count=1, schema=derived_pack_recipe_yaml_v1
 datasets/motion_samples/public_video_v2_bytetrack/manifest.json
   size_bytes=37412
   sha256=c48ed6adc499663e4ed556028066c64d35a6676d51f9e9aba0ecf8079f8e3d2f
@@ -416,11 +420,33 @@ datasets/motion_samples/public_video_v2_bytetrack/splits/motion_samples_test.jso
   row_count=2038, schema=motion_prediction_samples_jsonl_v1, usage=test
 ```
 
-The lock's exact session mapping is train = `mixkit_3428_street_people_dusk`, `mixkit_4000_busy_street_fast`, `mixkit_42368_highway_sunny`, `mixkit_4331_traffic_rainy_night`, `mixkit_4332_times_square_rainy_night`; val = `mixkit_42039_night_traffic_car_view`, `mixkit_4401_crosswalk_crowd`; test = `mixkit_2026_dark_tunnel`, `mixkit_4442_times_square_sunny`; qualitative_only = `mixkit_40917_junction_movement`. Any additional legacy object that comparison code opens, including source frames or per-clip objects of any usage, must be declared in this tracked lock before the Task 4 commit; opening an unlisted legacy object fails closed. Only locked train/val objects may be parsed, while every locked test object remains bounded-binary opaque.
+The lock's exact session mapping is train = `mixkit_3428_street_people_dusk`, `mixkit_4000_busy_street_fast`, `mixkit_42368_highway_sunny`, `mixkit_4331_traffic_rainy_night`, `mixkit_4332_times_square_rainy_night`; val = `mixkit_42039_night_traffic_car_view`, `mixkit_4401_crosswalk_crowd`; test = `mixkit_2026_dark_tunnel`, `mixkit_4442_times_square_sunny`; qualitative_only = `mixkit_40917_junction_movement`. The tracked lock must explicitly enumerate exactly one `datasets/motion_samples/public_video_v2_bytetrack/clips/<session_id>/frames.jsonl` object record for each of those ten sessions, with no wildcard, implicit directory inventory or runtime-added entry.
 
-The old `manifest.json` and `motion_samples_split_manifest.json` contain previously observed test summaries, so comparison may only fixed-size binary-hash their complete raw bytes against the lock; it must never JSON-parse them or copy any embedded summary. Old test split, old test per-clip samples and old test diagnostics are likewise fully opaque: fixed-size binary SHA-256/size only, with row count and usage copied from the tracked lock. New test objects are equally opaque and take count only from the schema-v2 data-manifest-to-split-manifest chain. For either generation, test “schema validation” means exact safe object-record key/type and declared-schema validation, never row-level validation.
+Each old pack-local frames file is the historical recipe's raw frozen `copy2` object. Before its lock record is accepted, the Task 4 materializer/verifier must locate the same session's schema-v2 `clips[].source_frames` declaration, resolve its current frozen object through the verified source-pack authority/root rather than the idsafe target root, and verify that source against its declared SHA-256/size. It then computes the old file's SHA-256/size with bounded positive-size binary reads, requires both to equal `clips[].source_frames`, and compares the two physical files byte-for-byte with the same bounded reads. Only after exact byte equality may the old record inherit `row_count` and `schema` from `clips[].source_frames`; neither side is decoded, iterated as JSONL or counted by LF. It is forbidden to use schema-v2 `clips[].frames` as this authority: those are canonical rewritten bytes and may differ from the frozen raw source. RED fixtures require all 10/10 `source_frames` bindings to pass and make a same-session `clips[].frames` substitution fail even when that canonical object is otherwise valid.
 
-The physical full-pack comparison records `legacy_inventory_lock_sha256` and covers locked source config/frames hashes, schema/tracker contract, merged/split hashes and safe usage/session mapping. For train/val it may additionally compute class/session distribution and other statistics only from already locked train/val objects. For test, pre-selection output contains only logical path, byte SHA-256, size, authoritative row count, usage and declared schema. A row-parser sentinel permits only the dedicated bounded binary digest helper and fails on text decoding, JSONL iteration, newline counting or label/sample deserialization. Test class labels, track lengths, velocities, associations and all numeric quality statistics are absent until the one granted final-test child.
+The lock also contains the only safe legacy tracker projection. Its positive tracker values are derived exclusively from the exact-hashed historical recipe rather than old `manifest.json`; provenance dimensions not bound by that recipe are forced to `legacy_unbound`:
+
+```yaml
+tracker_projection:
+  tracker_type: byte_track
+  byte_track_frame_rate: 30
+  byte_track_high_threshold: 0.25
+  byte_track_low_threshold: 0.10
+  byte_track_new_track_threshold: 0.25
+  byte_track_buffer: 30
+  byte_track_match_threshold: 0.80
+  byte_track_fuse_score: true
+  adapter_scope: legacy_unbound
+  backend_scope: legacy_unbound
+  assignment_scope: legacy_unbound
+  instance_scope: legacy_unbound
+```
+
+Exact recipe hash/key/type/value mismatch fails closed. `legacy_unbound` is an explicit unknown/unsupported provenance value: comparison must not translate it into an adapter/backend version, class-isolated assignment, per-instance internal-ID scope or any `instance_safe` claim.
+
+The old `manifest.json` and `motion_samples_split_manifest.json` contain previously observed test summaries, so comparison may only fixed-size binary-hash their complete raw bytes against the lock; it must never JSON-parse them or copy any embedded summary. Old test split is likewise fully opaque: fixed-size binary SHA-256/size only, with row count and usage copied from the tracked lock. New test objects are equally opaque and take count only from the schema-v2 data-manifest-to-split-manifest chain. For either generation, test “schema validation” means exact safe object-record key/type and declared-schema validation, never row-level validation. Train/val statistics may parse only the two exact-hashed aggregate train/val split JSONL files; comparison never opens any legacy per-clip motion-samples or diagnostics file, regardless of usage.
+
+The physical full-pack comparison consumes the tracked lock as its only semantic source for the legacy pack and records `legacy_inventory_lock_sha256`; physical legacy objects are opened solely to verify their declared raw bytes or, for the locked aggregate train/val splits, to derive permitted statistics after verification. It covers locked source-config/recipe/frozen-frame hashes, safe tracker projection, merged/split hashes and safe usage/session mapping without parsing the old manifest. Train/val class/session and other sample-level statistics must be computed only from the locked aggregate splits; any statistic requiring per-clip samples or diagnostics is omitted. For test, pre-selection output contains only logical path, byte SHA-256, size, authoritative row count, usage and declared schema. A row-parser sentinel permits only the dedicated bounded binary digest helper and fails on text decoding, JSONL iteration, newline counting or label/sample deserialization. Test class labels, track lengths, velocities, associations and all numeric quality statistics are absent until the one granted final-test child.
 
 The comparison is frozen data-audit evidence only and is never passed to the selector. The same child separately emits `selection_pack_view.json` with `artifact_kind: val_only_selection_view`, full comparison SHA-256 as lineage only, val manifest/session hashes, val class/scene membership and val-only summary fields. It contains no test partition, test session ID, test count, test metric, per-clip test field or `selection_pack_view_sha256` self-field. After writing canonical bytes, the child computes the file SHA-256 and records it in the external `pack_comparison/control_record.json`; canonical lineage decision/evaluation/selection objects copy that externally verified digest. Source frames drift, session usage drift, duplicate sessions, missing fields or NaN/Infinity fail closed. Same inputs produce identical canonical bytes/digest; changing any view byte makes control-record and downstream lineage verification fail.
 
@@ -441,7 +467,7 @@ git diff --cached --check
 git commit -m "test: 增加 idsafe 数据版本差异证据"
 ```
 
-Expected: canonical payload is deterministic; run envelope records run ID, UTC times, command and current git state separately. Tests prove legacy manifests and every old/new test object remain opaque, the lock bytes are lineage-bound, no null/genesis transition is accepted, and only comparison-index publication exists at this boundary.
+Expected: canonical payload is deterministic; run envelope records run ID, UTC times, command and current git state separately. Tests prove the exact historical recipe and safe `legacy_unbound` tracker projection, explicit 10/10 old-frame-to-schema-v2-`source_frames` bounded byte equality, refusal to bind canonical `clips[].frames`, aggregate-only train/val parsing, opaque old manifests/test objects, lock-hash lineage, rejection of null/genesis transitions, and comparison-index-only publication at this boundary.
 
 - [ ] **Step 4: Produce the non-authoritative pretraining lineage decision**
 
@@ -583,7 +609,7 @@ Matched-retention uses target retention `0.80`, tolerance `0.01`, the same val s
 
 - [ ] **Step 4: Define final test access and regression semantics**
 
-`--phase final-test` requires a frozen `candidate_selected` decision whose candidate/evaluation/provenance/config/view hashes match the run and a run-local parent-issued `test_access_grant.json`. The evaluation child is forbidden from writing outside its component and never creates the global ledger. Authority parent holds the per-test-split lock, fails before child launch if `outputs/idsafe_test_evaluation_access/<test_split_sha256>.json` already exists, exclusive-creates a `reserved` ledger and run-local grant, launches one child that loads the test rows once and derives both the data-quality audit and model regression report, then atomically records both hashes plus terminal child status before releasing the lock. A crashed/failed attempt remains consumed and cannot be retried; prior split construction and byte/hash/schema verification never open test rows and are not counted as the granted supervised access.
+`--phase final-test` requires a frozen `candidate_selected` decision whose candidate/evaluation/provenance/config/view hashes match the run and a run-local parent-issued `test_access_grant.json`. The evaluation child is forbidden from writing outside its component and never creates the global ledger. Task 9 owns the parent control-plane implementation: its authority parent calls fixed-target `reserve_test_access`, creates the run-local grant, launches one child that loads the test rows once and derives both the data-quality audit and model regression report, then calls authenticated `finalize_test_access` with both hashes plus terminal child status before releasing the retained lock. A crashed/failed attempt remains reserved or terminal-consumed and cannot be retried; prior split construction and byte/hash/schema verification never open test rows and are not counted as the granted supervised access.
 
 The final child first writes `final_test_data_audit.json` containing the deferred test class/session distribution, short-track ratio, velocity-jump, ID-switch proxy, per-clip numeric differences and structural cross-checks, then writes the model regression report over the identical in-memory row set; both bind to the same split hash/grant and are indivisible required evidence. The report uses the historical test sessions only as regression, states that the clips also appear in serving configs, and cannot claim sealed holdout/generalization. It applies the same fixed membership derivation and discloses that test `night == low_light` for `mixkit_2026_dark_tunnel`, while `crowded` overlaps derived `mixed_traffic` for `mixkit_4442_times_square_sunny`; membership hash and overlap matrix remain mandatory. Pre-registered regression gates may produce `candidate_release_blocked_after_frozen_test`; they cannot produce a different selected candidate or threshold. A subsequent candidate cycle requires a new never-observed holdout manifest and split hash.
 
@@ -727,6 +753,8 @@ Expected: schema implementation is committed; no unresolved candidate placeholde
 **Files:**
 - Create: `scripts/run_release_evidence.py`
 - Create: `tests/test_release_evidence.py`
+- Modify: `src/prediction/idsafe_control_plane.py`
+- Modify: `tests/test_idsafe_control_plane.py`
 - Modify: `scripts/smoke_test_pipeline.py`
 - Modify: `scripts/health_check.py`
 - Modify: `scripts/generate_acceptance_report.py`
@@ -736,9 +764,13 @@ Expected: schema implementation is committed; no unresolved candidate placeholde
 
 **Interfaces:**
 - Consumes: release profile plus immutable pack/split/candidate inputs.
-- Produces: one exclusive `outputs/acceptance_runs/<run_id>/` with run-local smoke/health artifacts and a terminal `run_manifest.json`; authority parent alone manages the one allowlisted final-test ledger outside that root.
+- Produces: one exclusive `outputs/acceptance_runs/<run_id>/` with run-local smoke/health artifacts and a terminal `run_manifest.json`; authority parent alone manages the one allowlisted final-test ledger outside that root through a fixed resolver and non-idempotent reservation/finalization API.
 
 - [ ] **Step 1: Write the required child order**
+
+Task 9 extends `IdsafeControlPlane` with `resolve_test_access_ledger(test_split_sha256)`, which accepts only exact lowercase 64-hex and internally resolves exactly `outputs/idsafe_test_evaluation_access/<test_split_sha256>.json`; no caller or CLI supplies a target/root. `reserve_test_access(test_split_sha256, run_id, selection_decision_sha256)` acquires the per-key cross-process lock, refuses any pre-existing ledger with `test_already_accessed` even when bytes would be identical, exclusive-creates canonical `reserved` bytes with a unique reservation nonce, and returns a parent-only `TestAccessReservation` capability that retains the lock. This API is deliberately non-idempotent and never shares comparison/candidate publication no-op behavior.
+
+`finalize_test_access(reservation, terminal_payload)` requires the live capability, same nonce/test hash/run ID/frozen decision and current reserved bytes, then atomically replaces them with one terminal `consumed_pass` or `consumed_failed` record before releasing the lock. The child receives only a run-local grant, never the global capability/path. Child failure is finalized as consumed; parent crash may leave `reserved`, but reservation or terminal records are never deleted and every later reserve still fails `test_already_accessed`.
 
 The orchestrator creates the run root with exclusive semantics and executes sequentially:
 
@@ -747,7 +779,7 @@ The orchestrator creates the run root with exclusive semantics and executes sequ
 3. complete selection-phase idsafe evaluation from the val-only view: baseline, val overall/class/scene and matched-retention uncertainty, using exact committed candidate-bound config bytes;
 4. val-only selector consuming only that view, followed by a frozen selection decision;
 5. registry audit against the freshly reproduced evaluation/selection hashes;
-6. authority parent acquires the test-split control-plane lock, refuses any existing ledger, exclusive-creates the global `reserved` ledger plus run-local grant, runs one final-test child confined to the run root that emits both deferred `final_test_data_audit.json` and `final_test_regression_report.json` from one row load, atomically records both hashes and terminal status, then releases the lock;
+6. authority parent calls `reserve_test_access`, writes the returned capability-bound run-local grant, runs one final-test child confined to the run root that emits both deferred `final_test_data_audit.json` and `final_test_regression_report.json` from one row load, then calls `finalize_test_access` with both hashes and pass/fail terminal status before the API releases the lock;
 7. three-scenario serving regression;
 8. single-stream stability;
 9. multi-stream stability;
@@ -774,8 +806,8 @@ RED tests additionally prove all of the following before implementation:
 - any child write outside `<output_root>/<run_id>/<component>/` fails, while the parent control-plane capability can publish only the exact comparison index, content-addressed candidate bundle, candidate index and final-test ledger allowlist targets;
 - isolated smoke with paired run arguments writes only its run-local component; sentinels prove legacy `outputs/smoke_tests/latest_*` bytes and mtimes remain unchanged, and health forwards/validates the same run-local paths;
 - selection staging seal succeeds only on the clean Commit A revision, rejects a dirty/revision-mixed child or missing external view digest, and makes every later append fail; separate fixture IDs prove Commit B core and authority cannot reuse that context;
-- concurrent parents serialize on the per-key lock; identical comparison/candidate bundle/index publication is idempotent, conflicting publication fails, and any pre-existing test ledger makes a second final-test access fail before the child starts;
-- a failed or crashed final-test child leaves the parent reservation consumed, and the ledger is never deleted to enable a retry;
+- `resolve_test_access_ledger` rejects uppercase/non-64-hex/path-like keys and always returns the one fixed normalized ledger path; no CLI/API accepts an external ledger target. Concurrent parents serialize on the per-key lock; identical comparison/candidate bundle/index publication remains idempotent, but `reserve_test_access` is explicitly non-idempotent and any pre-existing reserved or terminal ledger makes a second final-test access fail before the child starts;
+- only a live matching `TestAccessReservation` can finalize; wrong nonce/hash/run/decision, forged reserved bytes, finalize without reserve, double finalize or releasing the lock before terminal replacement fails closed. A failed child becomes `consumed_failed`; a parent crash may leave `reserved`, and neither state is ever deleted to enable a retry;
 - opaque-file sentinels allow comparison and formal split only `open("rb")` plus fixed positive `read(chunk_size)` calls and fail on text mode, unbounded read, iteration, `readline`, `splitlines`, decode, `json.loads`, deserialization or newline counting; selector/evaluator stages receive no test path. The fixture deliberately makes physical test LF count differ from the authoritative manifest count while keeping SHA-256/size and the data-manifest -> split-manifest -> comparison/audit count chain consistent, and every pre-selection artifact must report the inherited count. The granted final-test child alone may decode once and produces both deferred test-data statistics and regression hashes before the parent finalizes the consumed ledger;
 - the preflight fixture whose HEAD already contains both `67297da` and `65c7a64` runs read-only ancestry/hash/path/unit/static verification, never invokes `git commit`, and therefore cannot fail with `nothing to commit`;
 - performance children are sequential and health consumes existing same-run reports without rerunning final test or serving/stability.
@@ -783,13 +815,13 @@ RED tests additionally prove all of the following before implementation:
 - [ ] **Step 4: Implement, verify and commit**
 
 ```powershell
-py -3.11 -m unittest tests.test_release_evidence tests.test_smoke_test_pipeline tests.test_health_check tests.test_acceptance_report -v
-git add scripts/run_release_evidence.py tests/test_release_evidence.py scripts/smoke_test_pipeline.py scripts/health_check.py scripts/generate_acceptance_report.py tests/test_smoke_test_pipeline.py tests/test_health_check.py tests/test_acceptance_report.py
+py -3.11 -m unittest tests.test_release_evidence tests.test_idsafe_control_plane tests.test_smoke_test_pipeline tests.test_health_check tests.test_acceptance_report -v
+git add scripts/run_release_evidence.py tests/test_release_evidence.py src/prediction/idsafe_control_plane.py tests/test_idsafe_control_plane.py scripts/smoke_test_pipeline.py scripts/health_check.py scripts/generate_acceptance_report.py tests/test_smoke_test_pipeline.py tests/test_health_check.py tests/test_acceptance_report.py
 git diff --cached --check
 git commit -m "feat: 绑定同一 run 的 M2 发布证据"
 ```
 
-Expected: fixture run proves every required child is same-run and no output is copied in from a fixed diagnostics path.
+Expected: fixture run proves every required child is same-run and no output is copied in from a fixed diagnostics path. Control-plane tests prove fixed-path resolution, lock-retaining parent capability, non-idempotent exclusive reserve, authenticated atomic terminal replacement, and permanent consumption after child or parent failure.
 
 ---
 
@@ -959,7 +991,7 @@ $runId = "m2_idsafe_{0}" -f (Get-Date).ToUniversalTime().ToString("yyyyMMddTHHmm
 py -3.11 scripts/run_release_evidence.py --release-profile configs/release_profile_idsafe_v2.yaml --profile full --strict --acceptance-scope m2 --device auto --run-id $runId --output-root outputs/acceptance_runs --require-clean-source
 ```
 
-Expected order is exactly Task 9. Every child writes only below `outputs/acceptance_runs/$runId/<component>/`. The selection decision is frozen before authority parent takes the per-test lock and exclusive-creates the global reserved ledger; final-test child receives only the run-local grant and never writes the ledger. Registry audit is written to `outputs/acceptance_runs/$runId/checkpoint_registry/`, never the legacy global diagnostics path. Comparison/candidate indexes are read-only during authority and are not republished.
+Expected order is exactly Task 9. Every child writes only below `outputs/acceptance_runs/$runId/<component>/`. The selection decision is frozen before authority parent calls Task 9's fixed-target `reserve_test_access`; final-test child receives only the run-local grant and never writes the ledger, and the parent alone calls `finalize_test_access`. Registry audit is written to `outputs/acceptance_runs/$runId/checkpoint_registry/`, never the legacy global diagnostics path. Comparison/candidate indexes are read-only during authority and are not republished.
 
 - [ ] **Step 2: Inspect the terminal evidence without changing tracked files**
 
@@ -989,7 +1021,7 @@ The authoritative `run_manifest.json` is the M2 result. Do not update README, re
 ## Plan Self-Review Checklist
 
 - **No test leakage:** Task 3 branches into formal mode before every legacy row reader/summarizer, allocates from per-clip manifest objects, and permits test only through bounded binary hash/copy; test count flows from data manifest to split manifest and later structural audits rather than physical line counting. Task 5 keeps training blind to test; Tasks 6 and 7 enforce an independently hashed val-only selection view and reject full-report/test fields. Task 11's granted final-test child is the first and only test-row decode/iteration after selection freeze and emits both deferred data audit and regression evidence under one consumed ledger.
-- **Legacy opacity:** Task 4 binds the historical pack to tracked `idsafe_legacy_inventory_lock.yaml`; old pack/split manifests and old test split/samples/diagnostics are raw-byte opaque and never parsed or copied as summary evidence. Only locked train/val objects may be parsed.
+- **Legacy opacity:** Task 4 binds the exact historical recipe, safe `legacy_unbound` tracker projection, aggregate objects and ten explicit old pack-local frames records to tracked `idsafe_legacy_inventory_lock.yaml`. Each old frame is bounded-binary equal to schema-v2 `clips[].source_frames`, never canonical `clips[].frames`; old pack/split manifests and old test split remain raw-byte opaque, while all per-clip samples/diagnostics are never opened. Only the locked aggregate train/val splits may be parsed.
 - **Regression disclosure:** historical test-serving clips are always `regression_not_sealed_holdout`; a test-driven candidate change requires a new holdout.
 - **Same-run proof:** Task 9 includes structural full-pack audit, val-only selection view, split audit, idsafe evaluation, selection, registry, one-grant final-test data audit/regression pair, serving, both stability gates, health and acceptance; every child receives the same `run_id/output_root` and writes only its component.
 - **Immutable lineage:** pack and split publish once; training child seals a run-local bundle and parent atomically publishes identical bytes to the allowlisted content-addressed root. Candidate bundle/full comparison/view/evaluation/selection hashes are reproduced or cross-validated in authority and matched to registry rather than copied from an old manifest.
@@ -1000,7 +1032,7 @@ The authoritative `run_manifest.json` is the M2 result. Do not update README, re
 - **Atomic logical paths:** staging paths never enter canonical manifests; pack/split publication refuses overwrite and uses pack-relative logical paths.
 - **Formal split authority:** hashed data-manifest usage and per-clip object declarations are authoritative; pack config SHA/content is an independent cross-check. Test row count is inherited through the manifest chain and never derived from physical bytes.
 - **Byte-stable configs:** Task 10 Commit A freezes candidate-bound config bytes before staging; registry finalizer cannot modify them; authority verifies the same raw/effective config SHA-256 before execution.
-- **Parent-only control plane:** formal children never leave run root and no publisher accepts an arbitrary target. Task 4 parent publication can update only the internally fixed comparison index; Task 5 adds fixed content-addressed candidate bundle/index publication; authority parent alone reserves/finalizes the one-access test ledger. Same bundle/index bytes are idempotent, conflicts fail, and a second test access always fails.
+- **Parent-only control plane:** formal children never leave run root and no publisher accepts an arbitrary target. Task 4 parent publication can update only the internally fixed comparison index; Task 5 adds fixed content-addressed candidate bundle/index publication; Task 9 owns the fixed ledger resolver plus lock-retaining, non-idempotent `reserve_test_access`/authenticated atomic `finalize_test_access` API. Same bundle/index bytes are idempotent, but every reserved or terminal test ledger permanently blocks a second access.
 - **Isolated smoke:** formal/isolated health forwards the shared run pair to smoke; smoke/health artifacts remain run-local and never mutate legacy `outputs/smoke_tests/latest_*` or fixed diagnostics.
 - **Clean authority:** Task 0 verifies already-completed M1 without a commit; Task 10 has an explicit clean Commit A/staging/Commit B sequence; Task 11 runs authority on the final clean revision and makes no later tracked commit.
 - **Independent audit output:** registry audit is a child artifact inside the M2 run directory.
