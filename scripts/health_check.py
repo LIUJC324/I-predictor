@@ -22,7 +22,8 @@ def parse_args() -> argparse.Namespace:
         default="core",
         help=(
             "core runs no-dataset checks; full also runs artifact audit, baseline comparison, "
-            "fixed serving regression, and repeated-session stability when assets exist."
+            "fixed serving regression, single-stream stability, and multi-stream stability "
+            "when assets exist."
         ),
     )
     p.add_argument("--device", type=str, default="auto", help="Device for full baseline comparison.")
@@ -215,6 +216,46 @@ def stream_stability_check(device: str) -> Dict[str, Any]:
     )
 
 
+def required_paths_for_multistream_stability() -> List[Path]:
+    data_root = PROJECT_ROOT / "datasets" / "motion_samples" / "public_video_v2_bytetrack"
+    return [
+        PROJECT_ROOT / "configs" / "multistream_stability_public_v2_bytetrack.yaml",
+        PROJECT_ROOT / "configs" / "checkpoint_registry.yaml",
+        PROJECT_ROOT / "outputs" / "train_runs" / "run_20260710_201437" / "best.pt",
+        data_root / "manifest.json",
+        data_root / "clips" / "mixkit_4401_crosswalk_crowd" / "frames.jsonl",
+        data_root / "clips" / "mixkit_2026_dark_tunnel" / "frames.jsonl",
+        data_root / "clips" / "mixkit_4442_times_square_sunny" / "frames.jsonl",
+    ]
+
+
+def multistream_stability_assets_available() -> tuple[bool, List[str]]:
+    missing = [
+        str(path.relative_to(PROJECT_ROOT))
+        for path in required_paths_for_multistream_stability()
+        if not path.exists()
+    ]
+    return not missing, missing
+
+
+def multistream_stability_check(device: str) -> Dict[str, Any]:
+    return run_subprocess(
+        "multistream_stability",
+        [
+            sys.executable,
+            str(PROJECT_ROOT / "scripts" / "run_multistream_stability_test.py"),
+            "--config",
+            str(
+                PROJECT_ROOT
+                / "configs"
+                / "multistream_stability_public_v2_bytetrack.yaml"
+            ),
+            "--device",
+            device,
+        ],
+    )
+
+
 def main() -> None:
     args = parse_args()
     checks: List[Dict[str, Any]] = []
@@ -333,6 +374,33 @@ def main() -> None:
                     "name": "stream_stability_assets",
                     "status": status,
                     "missing": stability_missing,
+                }
+            )
+
+        multistream_available, multistream_missing = (
+            multistream_stability_assets_available()
+        )
+        if multistream_available:
+            multistream_report = (
+                PROJECT_ROOT
+                / "outputs"
+                / "diagnostics"
+                / "multistream_stability_public_v2_bytetrack"
+                / "multistream_stability_report.json"
+            )
+            checks.append(
+                apply_json_report_status(
+                    multistream_stability_check(args.device),
+                    multistream_report,
+                )
+            )
+        else:
+            status = "failed" if args.strict else "skipped"
+            checks.append(
+                {
+                    "name": "multistream_stability_assets",
+                    "status": status,
+                    "missing": multistream_missing,
                 }
             )
 

@@ -195,8 +195,13 @@ class CheckpointRegistryTest(unittest.TestCase):
         for relative_path, section_name in (
             ("configs/serving_regression_public_v2_bytetrack.yaml", "suite"),
             ("configs/stream_stability_public_v2_bytetrack.yaml", "stability"),
+            ("configs/multistream_stability_public_v2_bytetrack.yaml", "multistream"),
         ):
-            payload = yaml.safe_load((root / relative_path).read_text(encoding="utf-8"))
+            config_path = root / relative_path
+            self.assertTrue(config_path.is_file(), relative_path)
+            if not config_path.is_file():
+                return
+            payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
             section = dict(payload[section_name])
             self.assertEqual(section.get("checkpoint_profile"), "bytetrack_public_v2")
             self.assertEqual(
@@ -211,6 +216,18 @@ class CheckpointRegistryTest(unittest.TestCase):
             self.assertNotIn("checkpoint", section)
             self.assertNotIn("tracker_type", section)
             self.assertNotIn("max_mean_uncertainty", section)
+            if section_name == "suite":
+                self.assertIn(
+                    "byte_track_instance_scoped_ids",
+                    section.get("required_quality_fields") or [],
+                )
+                self.assertEqual(
+                    section.get("required_quality_values"),
+                    {
+                        "tracker_is_byte_track": 1.0,
+                        "byte_track_instance_scoped_ids": 1.0,
+                    },
+                )
 
     def test_checkpoint_registry_audit_script_exists(self) -> None:
         root = Path(__file__).resolve().parents[1]

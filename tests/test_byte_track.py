@@ -69,6 +69,29 @@ def make_multiclass_frame(
     )
 
 
+def make_detection_frame(
+    session_id: str,
+    frame_index: int,
+    detections: list[tuple[list[float], float]],
+) -> FrameDetections:
+    return FrameDetections(
+        session_id=session_id,
+        frame_index=frame_index,
+        frame_timestamp=frame_index / 30.0,
+        image_size=[200, 100],
+        model_version="unit_test",
+        detections=[
+            DetectionObservation(
+                bbox=bbox,
+                confidence=confidence,
+                class_id=1,
+                class_name="car",
+            )
+            for bbox, confidence in detections
+        ],
+    )
+
+
 class ByteTrackManagerTest(unittest.TestCase):
     def test_tracker_type_aliases_build_byte_track_manager(self) -> None:
         self.assertEqual(normalize_tracker_type("byte_track"), "byte_track")
@@ -218,6 +241,7 @@ class ByteTrackManagerTest(unittest.TestCase):
         self.assertEqual(len(second), 1)
         self.assertEqual(first[0].track_id, second[0].track_id)
         self.assertEqual(second[0].quality["tracker_is_byte_track"], 1.0)
+        self.assertEqual(second[0].quality.get("byte_track_instance_scoped_ids"), 1.0)
         self.assertEqual(second[0].quality["track_age"], 2.0)
         self.assertGreater(second[0].velocity_x, 0.0)
 
@@ -271,6 +295,97 @@ class ByteTrackManagerTest(unittest.TestCase):
             if observation.track_id in first_classes:
                 self.assertEqual(observation.class_name, first_classes[observation.track_id])
 
+    def test_second_tracker_instance_cannot_reset_existing_tracker_id_allocator(self) -> None:
+        primary = ByteTrackManager(max_history=8)
+        primary.update(
+            make_detection_frame(
+                "primary",
+                0,
+                [([10, 10, 30, 30], 0.9)],
+            )
+        )
+        interferer = ByteTrackManager(max_history=8)
+        interferer.update(
+            make_detection_frame(
+                "interferer",
+                0,
+                [([100, 10, 120, 30], 0.05)],
+            )
+        )
+
+        primary.update(
+            make_detection_frame(
+                "primary",
+                1,
+                [
+                    ([11, 10, 31, 30], 0.9),
+                    ([100, 10, 120, 30], 0.9),
+                ],
+            )
+        )
+        observations = primary.update(
+            make_detection_frame(
+                "primary",
+                2,
+                [
+                    ([12, 10, 32, 30], 0.9),
+                    ([101, 10, 121, 30], 0.9),
+                ],
+            )
+        )
+
+        self.assertEqual(len(observations), 2)
+        self.assertEqual(len({item.track_id for item in observations}), 2)
+
+    def test_tracker_instances_do_not_mutate_ultralytics_global_id_counter(self) -> None:
+        from ultralytics.trackers.basetrack import BaseTrack
+
+        with patch.object(BaseTrack, "_count", 731):
+            first = ByteTrackManager(max_history=8)
+            second = ByteTrackManager(max_history=8)
+
+            first.update(make_detection_frame("first", 0, [([10, 10, 30, 30], 0.9)]))
+            second.update(make_detection_frame("second", 0, [([80, 10, 100, 30], 0.9)]))
+
+            self.assertEqual(BaseTrack._count, 731)
+            self.assertEqual(first._byte_trackers[1].tracked_stracks[0].track_id, 1)
+            self.assertEqual(second._byte_trackers[1].tracked_stracks[0].track_id, 1)
+
+    def test_backend_instance_allocator_covers_activate_reactivate_and_reset(self) -> None:
+        manager = ByteTrackManager(max_history=8)
+        backend = manager._tracker_for_class(1)
+        frame = make_detection_frame("backend", 0, [([10, 10, 30, 30], 0.9)])
+
+        # This probe locks the Ultralytics API boundary used by the adapter.
+        first = backend.init_track(manager._to_boxes(frame, frame.detections))[0]
+        first.activate(backend.kalman_filter, frame_id=1)
+        replacement = backend.init_track(manager._to_boxes(frame, frame.detections))[0]
+        first.re_activate(replacement, frame_id=2, new_id=True)
+
+        self.assertEqual(first.track_id, 2)
+        backend.reset()
+        after_reset = backend.init_track(manager._to_boxes(frame, frame.detections))[0]
+        after_reset.activate(backend.kalman_filter, frame_id=1)
+        self.assertEqual(after_reset.track_id, 1)
+
+    def test_creating_second_class_backend_does_not_reset_first_allocator(self) -> None:
+        manager = ByteTrackManager(max_history=8)
+        frame = make_detection_frame("classes", 0, [([10, 10, 30, 30], 0.9)])
+        boxes = manager._to_boxes(frame, frame.detections)
+        first_backend = manager._tracker_for_class(1)
+        first_track = first_backend.init_track(boxes)[0]
+        first_track.activate(first_backend.kalman_filter, frame_id=1)
+
+        second_backend = manager._tracker_for_class(0)
+        second_track = second_backend.init_track(boxes)[0]
+        second_track.activate(second_backend.kalman_filter, frame_id=1)
+        next_first_track = first_backend.init_track(boxes)[0]
+        next_first_track.activate(first_backend.kalman_filter, frame_id=2)
+
+        self.assertEqual(first_track.track_id, 1)
+        self.assertEqual(second_track.track_id, 1)
+        self.assertEqual(next_first_track.track_id, 2)
+
     def test_serving_quality_diagnostics_identifies_byte_track_backend(self) -> None:
         tracker = ByteTrackManager(max_history=8)
         observation = tracker.update(make_frame(0, 0.0, [20, 20, 50, 60]))[0]
@@ -279,6 +394,7 @@ class ByteTrackManagerTest(unittest.TestCase):
 
         self.assertEqual(diagnostics["tracker_is_byte_track"], 1.0)
         self.assertEqual(diagnostics["tracker_is_sort_like"], 0.0)
+        self.assertEqual(diagnostics.get("byte_track_instance_scoped_ids"), 1.0)
 
 
 if __name__ == "__main__":

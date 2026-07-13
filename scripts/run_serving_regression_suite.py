@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import subprocess
 import sys
 import time
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, Iterable, List, Mapping
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -97,6 +98,7 @@ def evaluate_scenario(
     future_steps: int,
     coordinate_frame: str,
     tracker_type: str,
+    required_quality_values: Mapping[str, float] | None = None,
 ) -> Dict[str, Any]:
     failures: List[str] = []
     num_predictions = len(rows)
@@ -191,7 +193,30 @@ def evaluate_scenario(
         failures.append("summary no_predict_ratio mismatch")
 
     required_quality = tuple(str(field) for field in required_quality_fields)
+    required_values: Dict[str, float] = {}
+    if required_quality_values is not None:
+        if not isinstance(required_quality_values, Mapping):
+            failures.append("required_quality_values must be a mapping")
+        else:
+            for raw_field, raw_expected in required_quality_values.items():
+                field = str(raw_field).strip()
+                if not field:
+                    failures.append("required_quality_values contains an empty field name")
+                    continue
+                if (
+                    isinstance(raw_expected, bool)
+                    or not isinstance(raw_expected, (int, float))
+                    or not math.isfinite(float(raw_expected))
+                ):
+                    failures.append(
+                        f"required quality value {field} has invalid expected value"
+                    )
+                    continue
+                required_values[field] = float(raw_expected)
     missing_quality: Counter[str] = Counter()
+    missing_required_values: Counter[str] = Counter()
+    invalid_required_values: Counter[str] = Counter()
+    mismatched_required_values: Counter[str] = Counter()
     invalid_ok_future = 0
     invalid_non_ok_future = 0
     invalid_coordinate = 0
@@ -211,6 +236,25 @@ def evaluate_scenario(
         for field in required_quality:
             if field not in quality:
                 missing_quality[field] += 1
+        for field, expected in required_values.items():
+            if field not in quality:
+                missing_required_values[field] += 1
+                continue
+            actual = quality[field]
+            if (
+                isinstance(actual, bool)
+                or not isinstance(actual, (int, float))
+                or not math.isfinite(float(actual))
+            ):
+                invalid_required_values[field] += 1
+                continue
+            if not math.isclose(
+                float(actual),
+                expected,
+                rel_tol=0.0,
+                abs_tol=1e-9,
+            ):
+                mismatched_required_values[field] += 1
     if invalid_ok_future:
         failures.append(f"future_steps mismatch on {invalid_ok_future} ok rows")
     if invalid_non_ok_future:
@@ -221,6 +265,12 @@ def evaluate_scenario(
         failures.append(f"row tracker_type mismatch: {invalid_tracker}")
     for field, count in sorted(missing_quality.items()):
         failures.append(f"missing quality field {field}: {count} rows")
+    for field, count in sorted(missing_required_values.items()):
+        failures.append(f"required quality value {field} missing: {count} rows")
+    for field, count in sorted(invalid_required_values.items()):
+        failures.append(f"required quality value {field} invalid: {count} rows")
+    for field, count in sorted(mismatched_required_values.items()):
+        failures.append(f"required quality value {field} mismatch: {count} rows")
 
     return {
         "id": str(scenario.get("id", "unknown")),
@@ -316,6 +366,7 @@ def _run_scenario(
         future_steps=int(suite.get("future_steps", 5)),
         coordinate_frame=checkpoint_selection.coordinate_frame,
         tracker_type=checkpoint_selection.tracker_type,
+        required_quality_values=suite.get("required_quality_values"),
     )
     result.update(
         {

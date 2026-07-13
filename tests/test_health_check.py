@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import importlib.util
+from argparse import Namespace
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import tempfile
@@ -150,6 +152,120 @@ class HealthCheckTest(unittest.TestCase):
         command = run.call_args.args[1]
         self.assertIn("audit_checkpoint_registry.py", command[1])
         self.assertIn("checkpoint_registry.yaml", command[3])
+
+    def test_multistream_stability_check_runs_fixed_three_stream_gate(self) -> None:
+        health_check = load_health_check_module()
+        check = getattr(health_check, "multistream_stability_check", None)
+        self.assertIsNotNone(check)
+        if check is None:
+            return
+        with patch.object(
+            health_check,
+            "run_subprocess",
+            return_value={"name": "multistream_stability", "status": "ok", "returncode": 0},
+        ) as run:
+            result = check("cuda")
+
+        self.assertEqual(result["status"], "ok")
+        command = run.call_args.args[1]
+        self.assertIn("run_multistream_stability_test.py", command[1])
+        self.assertIn("multistream_stability_public_v2_bytetrack.yaml", command[3])
+        self.assertEqual(command[-1], "cuda")
+
+    def test_multistream_assets_include_three_clips_registry_and_candidate(self) -> None:
+        health_check = load_health_check_module()
+        required_paths = getattr(health_check, "required_paths_for_multistream_stability", None)
+        self.assertIsNotNone(required_paths)
+        if required_paths is None:
+            return
+
+        paths = [str(path) for path in required_paths()]
+
+        self.assertTrue(any("checkpoint_registry.yaml" in path for path in paths))
+        self.assertTrue(any("run_20260710_201437" in path for path in paths))
+        self.assertTrue(any("mixkit_4401_crosswalk_crowd" in path for path in paths))
+        self.assertTrue(any("mixkit_2026_dark_tunnel" in path for path in paths))
+        self.assertTrue(any("mixkit_4442_times_square_sunny" in path for path in paths))
+
+    def test_full_profile_skips_missing_multistream_assets_when_not_strict(self) -> None:
+        report, exit_code = self._run_full_profile_with_missing_assets(strict=False)
+
+        check = next(
+            item
+            for item in report["checks"]
+            if item["name"] == "multistream_stability_assets"
+        )
+        self.assertEqual(report["status"], "ok")
+        self.assertIsNone(exit_code)
+        self.assertEqual(check["status"], "skipped")
+        self.assertTrue(check["missing"])
+
+    def test_strict_full_profile_fails_when_multistream_assets_are_missing(self) -> None:
+        report, exit_code = self._run_full_profile_with_missing_assets(strict=True)
+
+        self.assertEqual(exit_code, 1)
+        check = next(
+            item
+            for item in report["checks"]
+            if item["name"] == "multistream_stability_assets"
+        )
+        self.assertEqual(report["status"], "failed")
+        self.assertEqual(check["status"], "failed")
+        self.assertTrue(check["missing"])
+
+    def _run_full_profile_with_missing_assets(
+        self,
+        *,
+        strict: bool,
+    ) -> tuple[dict, int | None]:
+        health_check = load_health_check_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            output_path = Path(tmp) / "health.json"
+            args = Namespace(
+                profile="full",
+                device="auto",
+                strict=strict,
+                output_json=output_path,
+            )
+            ok_checks = {
+                "compile_python": {"name": "py_compile", "status": "ok"},
+                "unit_test_check": {"name": "unit_tests", "status": "ok"},
+            }
+            availability = {
+                "checkpoint_registry_assets_available": (False, ["registry"]),
+                "full_assets_available": (False, ["baseline"]),
+                "serving_regression_assets_available": (False, ["serving"]),
+                "stream_stability_assets_available": (False, ["stream"]),
+                "multistream_stability_assets_available": (False, ["multistream"]),
+            }
+            exit_code = None
+            with ExitStack() as stack:
+                stack.enter_context(
+                    patch.object(health_check, "parse_args", return_value=args)
+                )
+                stack.enter_context(patch("builtins.print"))
+                stack.enter_context(
+                    patch.object(
+                        health_check,
+                        "run_subprocess",
+                        side_effect=lambda name, _command: {
+                            "name": name,
+                            "status": "ok",
+                            "returncode": 0,
+                        },
+                    )
+                )
+                for name, value in {**ok_checks, **availability}.items():
+                    stack.enter_context(
+                        patch.object(health_check, name, return_value=value)
+                    )
+                try:
+                    health_check.main()
+                except SystemExit as exc:
+                    exit_code = int(exc.code)
+                finally:
+                    report = json.loads(output_path.read_text(encoding="utf-8"))
+        return report, exit_code
 
 
 if __name__ == "__main__":

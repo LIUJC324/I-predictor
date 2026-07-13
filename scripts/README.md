@@ -16,8 +16,9 @@
 - `run_baseline_comparison.py`: compare model metrics with constant-velocity baseline.
 - `run_tracker_ab.py`: compare `simple_iou`, `sort_like`, and `byte_track` on existing diagnostic `frames.jsonl`.
 - `tune_tracker_lifecycle.py`: compare fixed tracker candidates and serving status counts; use repeated `--candidate` for incremental runs.
-- `run_serving_regression_suite.py`: execute fixed serving scenarios and fail on schema, status-ratio, future-semantics, or FPS regressions.
+- `run_serving_regression_suite.py`: execute fixed serving scenarios and fail on schema, status-ratio, future-semantics, required quality values, or FPS regressions.
 - `run_stream_stability_test.py`: keep one pipeline alive across repeated sessions and gate RSS/GPU growth, throughput, resets, failures, and active state.
+- `run_multistream_stability_test.py`：并发运行三路冻结 frames，校验共享单模型、逐流签名、静默快照、吞吐、内存和真实故障隔离。
 - `eval_scene_slices.py`: report ADE/FDE by class, session, scene tag, and quality slice.
 - `render_diagnostic_ab_videos.py`: render history, constant velocity, KITTI checkpoint, and target-domain checkpoint into one A/B video.
 

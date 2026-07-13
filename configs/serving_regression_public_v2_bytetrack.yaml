@@ -27,6 +27,10 @@ suite:
     - association_score
     - tracker_is_sort_like
     - tracker_is_byte_track
+    - byte_track_instance_scoped_ids
+  required_quality_values:
+    tracker_is_byte_track: 1.0
+    byte_track_instance_scoped_ids: 1.0
 
 scenarios:
   - id: crowded_crosswalk

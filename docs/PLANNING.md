@@ -10,7 +10,7 @@
 
 - `requirements.txt` 作为环境安装入口。
 - `scripts/health_check.py --profile core` 覆盖编译和 smoke。
-- `scripts/health_check.py --profile full` 覆盖 checkpoint registry、artifact audit、baseline comparison、serving regression 和 stream stability。
+- `scripts/health_check.py --profile full` 覆盖 checkpoint registry、artifact audit、baseline comparison、serving regression、single-stream stability 和 multi-stream stability。
 - `configs/checkpoint_registry.yaml` 固化权重 SHA-256、模型/数据契约、适配 tracker、阈值、生命周期和显式 fallback。
 - README 明确主流程：检测结果/视频 → frames JSONL → tracks → motion samples → train/eval → prediction output。
 
@@ -40,6 +40,8 @@ python scripts/health_check.py --profile core
 4. 6 epoch 短轮微调在 test FDE 上改善约 `4.17%`，但夜间 val 小幅退化，因此保留双 checkpoint 回退。
 5. 后续继续记录数据域、坐标系、tracker、样本数、配置、指标和命令。
 
+版本边界：`public_video_v2_bytetrack` 与 `run_20260710_201437` 早于实例级 ID 契约，当前只作为历史候选和回归资产；下一数据阶段必须新建 idsafe 版本，不得原地覆盖。
+
 验收：
 
 - 每个结果都能追溯到 `configs/`、checkpoint、数据版本和输出目录。
@@ -54,6 +56,7 @@ python scripts/health_check.py --profile core
 - 诊断统计包含短轨迹比例、bbox 占比、速度跳变和 ID switch proxy。
 - `scripts/run_tracker_ab.py` 可在既有诊断 `frames.jsonl` 上自动生成 tracker A/B 报告。
 - `byte_track` 按类别独立运行，避免人车 ID 互换，并将内部轨迹映射为项目级唯一 ID。
+- ByteTrack 内部 ID 已改为 tracker 实例私有，避免 Ultralytics 全局计数在多摄像头/多类别实例间互相重置。
 - `scripts/tune_tracker_lifecycle.py` 支持 `--candidate` 增量复验；类别隔离 `byte_track_default` 已通过 public-v2 固定选择规则。
 - `simple_iou` 已提供默认关闭的中心距离 fallback 实验入口，参数为 `center_fallback_distance`、`center_fallback_min_iou`、`center_fallback_max_speed`、`center_fallback_max_scale_ratio` 和 `center_fallback_min_velocity_cosine`。当前 public-v2 调参显示，未门控版本会显著放大速度跳变；加入速度、尺度和运动方向门控后仍无法同时满足短轨迹改善与 ID 稳定，因此不进入默认配置。
 
@@ -62,7 +65,8 @@ python scripts/health_check.py --profile core
 1. 保留 `simple_iou` 作为历史 baseline，不再继续放宽 center fallback。
 2. 新数据版本和 serving 首选 `byte_track`，但继续保留 tracker 可配置与回退能力。
 3. session 隔离、乱序拒绝、非法输入校验和异常恢复已进入核心 serving 契约。
-4. 5 session / 2250 帧稳定性门禁已通过；checkpoint 注册和正式 fallback 门禁已落地，下一步扩展到多流资源预算与故障隔离。
+4. 5 session / 2250 帧单流门禁和三路 / 1956 帧并发门禁均已通过；共享模型、容量控制与故障隔离已落地。
+5. 三流正式门禁包含真实 frame-order 故障注入、目标流恢复、跨流 reset 隔离、逐流两轮签名和静默 runtime 身份快照。
 
 验收：
 
@@ -114,14 +118,15 @@ python scripts/health_check.py --profile core
 已落地：
 
 - `MotionPredictionPipeline` 封装 tracker、模型推理和统一输出。
+- `PredictionModelRuntime` 与 `MultiStreamPredictionService` 支持单模型服务多路独立 tracker，并输出服务级和逐流统计。
 - `scripts/predict_from_frames.py` 可从标准化 frames JSONL 输出 prediction JSONL。
 - prediction summary 已包含 `num_tracks`、`prediction_status_counts`、`ok_ratio` 和 `no_predict_ratio`。
 
 下一步：
 
 1. 给上游检测系统定义最小回调样例。
-2. 增加多摄像头并发测试，验证每路独立 pipeline、异常隔离和总资源预算。
-3. 将更长持续运行和场景级 checkpoint 选择纳入发布门禁。
+2. 将三路门禁扩展到更长持续运行，建立 CPU/GPU 条件下的并发资源预算。
+3. 评估跨流 batch inference，在保持故障隔离的前提下提升高并发吞吐。
 
 验收：
 

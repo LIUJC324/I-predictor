@@ -16,7 +16,7 @@ python scripts/run_baseline_comparison.py --config configs/baseline_comparison.y
 python scripts/predict_from_frames.py --frames outputs/smoke_tests/latest_frames.jsonl --checkpoint-profile bytetrack_public_v2 --output outputs/smoke_tests/predictions.jsonl
 ```
 
-`core` 健康检查覆盖编译、单测和 smoke 链路；`full` 还会运行 checkpoint 注册表审计、artifact audit、baseline comparison、三场景 serving 回归和持续运行门禁。训练、评估和预测命令都应优先使用 `configs/` 中可追溯的配置。
+`core` 健康检查覆盖编译、单测和 smoke 链路；`full` 还会运行 checkpoint 注册表审计、artifact audit、baseline comparison、三场景 serving、单流持续运行和三流并发门禁。训练、评估和预测命令都应优先使用 `configs/` 中可追溯的配置。
 
 ## 代码风格与命名约定
 
@@ -26,15 +26,17 @@ python scripts/predict_from_frames.py --frames outputs/smoke_tests/latest_frames
 
 修改数据转换、tracker、dataset、模型 forward 或 serving 接口后，至少运行 `python scripts/health_check.py --profile core`。涉及 checkpoint、诊断集或指标结论时，运行 `python scripts/health_check.py --profile full --device auto`。正式训练前优先使用 `scripts/split_motion_samples.py` 做 session 级 train/val/test 划分，避免轨迹泄漏。所有新实验结果写入 `outputs/`，不要写入源码目录。
 
-正式验收运行 `python scripts/health_check.py --profile full --strict --device auto`。严格模式要求 checkpoint 注册表、ByteTrack 数据版本、候选权重、三场景 serving 回归和持续运行资产全部可用；普通 `full` 允许缺失本地大资产时标记 skipped。
+正式验收运行 `python scripts/health_check.py --profile full --strict --device auto`。严格模式要求 checkpoint 注册表、ByteTrack 数据版本、候选权重、三场景 serving、单流与多流稳定性资产全部可用；普通 `full` 允许缺失本地大资产时标记 skipped。
 
 正式 serving 使用 `--checkpoint-profile`，不要在发布配置中重复写 checkpoint 路径、tracker 和不确定度阈值。新增或替换权重时更新 `configs/checkpoint_registry.yaml` 的 SHA-256、模型/数据契约和生命周期，并运行 `scripts/audit_checkpoint_registry.py`；正式门禁必须写明 `expected_checkpoint_id` 与是否允许 fallback。
 
 修改 serving 状态管理时必须运行 `tests/test_serving_runtime.py`、`tests/test_serving_pipeline_lifecycle.py` 和 `run_stream_stability_test.py`。不要绕过 session/order 契约：每路有序流使用独立 pipeline，跨 session 默认 reset，乱序默认报错，异常处理后必须回到可重试的干净状态。
 
+修改共享模型或多流管理时必须运行 `tests/test_multistream_serving.py` 和 `run_multistream_stability_test.py`。每路 tracker/lifecycle 必须隔离，正式服务只加载一份模型；同流更新串行、首帧失败不能泄漏容量，跨流故障不得互相重置。
+
 涉及 tracker 鲁棒性时运行 `python scripts/run_tracker_ab.py --config configs/diagnostic_set.yaml`，只比较 tracker 变量，不重跑 YOLO；正式选择使用 `tune_tracker_lifecycle.py` 的固定规则。涉及 no-predict 时运行 `calibrate_uncertainty_threshold.py`。人工可信度证据通过 `export_manual_review_cases.py`、`render_manual_review_sheet.py` 和 `summarize_manual_review_results.py` 闭环；`manual_label` 必须使用允许标签，产物保存在 `outputs/`。
 
-新增 tracker 必须保持历史 baseline 可复现。`simple_iou` 的 center fallback 默认禁用；ByteTrack 依赖 `lap>=0.5.12`，必须按类别独立跟踪，避免人车 ID 互换。只有固定门禁通过后才能用于新数据版本；不要原地覆盖已经发布的数据包配置和指标。
+新增 tracker 必须保持历史 baseline 可复现。`simple_iou` 的 center fallback 默认禁用；ByteTrack 依赖 `lap>=0.5.12`，必须按类别独立跟踪并使用实例级内部 ID，避免人车 ID 互换和多流全局计数污染。只有固定门禁通过后才能用于新数据版本；不要原地覆盖已经发布的数据包配置和指标。
 
 从冻结 frames 派生 tracker 数据版本时使用 `build_derived_motion_pack.py`；recipe 必须单独指定源/目标根目录，manifest 要保留源配置和 frames 哈希。划分仍使用源 pack 的 `usage`，避免 session 泄漏。
 

@@ -16,11 +16,12 @@
 - `diagnostic_set.yaml`：固定公开视频诊断片段、过滤器、checkpoint 和输出路径。
 - `baseline_comparison.yaml`：模型与常速度 baseline 的固定比较。
 - `public_video_v2.yaml`：包含来源、用途和场景标签的 Mixkit public-video v2 数据包配置。
-- `public_video_v2_bytetrack.yaml`：从冻结 v2 frames 用类别隔离 ByteTrack 重建样本的数据版本 recipe。
+- `public_video_v2_bytetrack.yaml`：从冻结 v2 frames 用类别隔离 ByteTrack 重建历史样本的数据版本 recipe；该版本早于实例级 ID 契约，不是 idsafe 版本。
 - `target_domain_finetune_public_v2_bytetrack_session_split.yaml`：版本化 ByteTrack split 的短轮微调配置。
 - `baseline_comparison_public_v2_bytetrack.yaml`：KITTI、历史目标域和 ByteTrack 微调权重对比。
-- `serving_regression_public_v2_bytetrack.yaml`：通过正式 ByteTrack profile 解析的拥挤、低光和白天 serving 门禁。
+- `serving_regression_public_v2_bytetrack.yaml`：通过正式 ByteTrack profile 解析的拥挤、低光和白天 serving 门禁，并要求 ByteTrack backend 与实例级 ID 质量标志均为 `1.0`。
 - `stream_stability_public_v2_bytetrack.yaml`：重复 session 的 RSS、GPU、吞吐、reset、活跃轨迹和 checkpoint 身份门禁。
+- `multistream_stability_public_v2_bytetrack.yaml`：三路摄像头共享单模型的并发、逐流完整性、资源和故障隔离门禁。
 - `baseline_comparison_public_v2.yaml`：public-video v2 验证集比较模板。
 - `regression/kitti_eval_run_20260416_173002.yaml`：KITTI checkpoint 回归配置。
 

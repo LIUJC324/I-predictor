@@ -10,9 +10,9 @@
 
 - 标准数据结构：`FrameDetections`、`TrackObservation`、`MotionPredictionSample`、`TrajectoryPrediction`。
 - 跟踪模块：保留 `simple_iou` baseline，并提供 `sort_like` 与按类别隔离的 `byte_track` 后端；ByteTrack 已通过 public-v2 固定鲁棒性门禁。
-- 预测模型：`TransformerFusionPredictor`，融合历史状态、空间 patch、质量特征和误差反馈。
+- 预测模型：`TransformerFusionPredictor` 提供历史状态、空间 patch、质量特征和误差反馈分支；当前 serving 的空间 patch 与 recent error 仍为零输入，后续需接入真实特征后再评估其贡献。
 - 评估链路：ADE、FDE、velocity L1、point RMSE，以及常速度 baseline。
-- 服务接口：`src/serving/` 可从标准化检测帧输出统一预测 JSONL。
+- 服务接口：`src/serving/` 支持单流 pipeline 和共享单模型的多摄像头服务，可从标准化检测帧输出统一预测结果。
 - 模型发布：`configs/checkpoint_registry.yaml` 统一记录 checkpoint 版本、SHA-256、数据/模型契约、适配 tracker、不确定度阈值和显式 fallback。
 
 当前固定结果保留在 `outputs/diagnostics/baseline_comparison.md`。已有 target-domain checkpoint 在同域伪标签验证上明显优于常速度 baseline，但公开视频伪标签不能等同人工真值，也不能作为安全指标。
@@ -47,7 +47,7 @@ datasets/  本地数据集和伪标签包，默认不提交
 - `src/tracking/tracker.py`、`src/tracking/byte_track.py`：`simple_iou`、`sort_like` 与 ByteTrack tracking backend。
 - `src/prediction/`：数据集、指标和模型代码。
 - `src/prediction/checkpoint_registry.py`：版本化 checkpoint 校验与运行时 profile 解析。
-- `src/serving/`：有状态推理管线和坐标转换工具。
+- `src/serving/`：共享模型运行时、单/多流有状态推理、资源隔离和坐标转换工具。
 
 ## 主流程
 
@@ -74,12 +74,13 @@ python scripts/health_check.py --profile core
 python scripts/health_check.py --profile full --device auto
 ```
 
-正式验收使用严格模式；它会要求 checkpoint 注册表、版本化 ByteTrack 数据、候选权重、三场景 serving 门禁和持续运行资产全部存在：
+正式验收使用严格模式；它会要求 checkpoint 注册表、版本化 ByteTrack 数据、候选权重、三场景 serving、单流持续运行和三流并发资产全部存在：
 
 ```powershell
 python scripts/health_check.py --profile full --strict --device auto
 python scripts/audit_checkpoint_registry.py --registry configs/checkpoint_registry.yaml
 python scripts/run_serving_regression_suite.py --config configs/serving_regression_public_v2_bytetrack.yaml
+python scripts/run_multistream_stability_test.py --config configs/multistream_stability_public_v2_bytetrack.yaml
 ```
 
 如果本机 `python` 不是带有 PyTorch 的解释器，可改用：
@@ -185,6 +186,14 @@ python scripts/predict_from_frames.py `
 
 正式 serving 优先使用 `--checkpoint-profile`。它会校验权重哈希、模型/数据契约、坐标系和 tracker 兼容性，并从 profile 读取 tracker 与 no-predict 阈值。`--checkpoint <best.pt>` 仅保留给历史实验和临时诊断，summary 会明确标记为未经过注册表验证。
 
+多摄像头接入使用 `MultiStreamPredictionService`：服务只加载一份 `PredictionModelRuntime`，每个 `stream_id` 拥有独立 tracker、生命周期和锁。同一路流严格串行，不同流的跟踪前后处理可并发；某一路异常不会重置其他流。固定并发门禁命令：
+
+```powershell
+python scripts/run_multistream_stability_test.py `
+  --config configs/multistream_stability_public_v2_bytetrack.yaml `
+  --device auto
+```
+
 固定诊断集上的 tracker A/B：
 
 ```powershell
@@ -196,7 +205,9 @@ python scripts/run_tracker_ab.py --config configs/diagnostic_set.yaml
 - `outputs/diagnostics/tracker_ab/tracker_ab.json`
 - `outputs/diagnostics/tracker_ab/tracker_ab.md`
 
-当前结论：`sort_like` 未通过固定门禁；按类别隔离的 `byte_track` 在 public-v2 四段固定视频上通过门禁，拥挤横穿 `history_too_short` 相对下降约 `56.64%`，总 velocity jump 下降约 `31.25%`，ID switch proxy 下降约 `53.61%`。`simple_iou` 继续作为历史 baseline，下一版伪标签数据优先采用 ByteTrack。
+当前结论：`sort_like` 未通过固定门禁；实例级 ID 隔离的 `byte_track` 在 public-v2 四段固定视频上通过门禁，拥挤横穿 `history_too_short` 相对下降约 `56.54%`，总样本增加约 `6.03%`，velocity jump 下降约 `56.25%`，ID switch proxy 下降约 `51.20%`。`simple_iou` 继续作为历史 baseline，下一版伪标签数据优先采用 ByteTrack。
+
+上述结论来自冻结 frames 上重新运行 tracker 的诊断 proxy，不代表现有 `public_video_v2_bytetrack` 数据包和 `run_20260710_201437` 已满足实例级 ID 契约；二者生成于该修复之前，后续必须发布新的 idsafe 数据与 checkpoint 版本。
 
 不确定度阈值校准：
 
@@ -237,7 +248,7 @@ python scripts/split_motion_samples.py `
 python scripts/train_motion_predictor.py --config configs/target_domain_finetune_public_v2_bytetrack_session_split.yaml
 ```
 
-派生 manifest 会记录源配置及 frames 的 SHA-256、tracker 参数、逐 clip 诊断和样本数；脚本拒绝在源目录内原地重建。当前数据版包含 train `10649`、val `975`、test `2038` 条样本。
+派生 manifest 会记录源配置及 frames 的 SHA-256、tracker 参数、逐 clip 诊断和样本数；脚本拒绝在源目录内原地重建。当前历史数据版包含 train `10649`、val `975`、test `2038` 条样本，但尚未记录 `backend_version` 或 `byte_track_instance_scoped_ids`，不能作为 idsafe 版本。
 
 ## Tracker 与输出语义
 
@@ -279,6 +290,7 @@ python scripts/train_motion_predictor.py --config configs/target_domain_finetune
 - 像素轨迹依赖相机视角；没有标定时不能解释为米制驾驶轨迹。
 - 当前模型只有轻量目标级上下文，更强多目标交互仍是后续工作。
 - 上游检测器质量仍然显著影响最终预测鲁棒性。
+- 当前三流服务采用共享模型锁保护的保守实现，尚未做跨流 batch inference；更高并发吞吐仍需批处理和更长压力测试。
 
 ## 近期工程结论
 
@@ -286,12 +298,13 @@ python scripts/train_motion_predictor.py --config configs/target_domain_finetune
 - 2026-06-25 的 public-v2 lifecycle 调参显示，center fallback 能降低拥挤横穿场景的 `history_too_short`，但会显著放大 `velocity_jump_count`，因此暂不写入 `configs/public_video_v2.yaml` 默认配置。
 - 加入速度和尺度门控后，`simple_iou_center_120_gated_strict` 能把 velocity jump 恶化压到 `0%`，但 ID switch proxy 仍恶化约 `25.43%`，仍不满足固定验收规则。
 - 加入运动方向一致性后，`simple_iou_center_120_motion_consistent` 的 ID switch proxy 恶化降至约 `16.49%`，但拥挤横穿 `history_too_short` 只下降约 `3.23%`，仍不满足固定验收规则。
-- 2026-07-10 的类别隔离 ByteTrack 复验通过固定规则：拥挤 `history_too_short` 下降约 `56.64%`，总样本增加约 `4.47%`，velocity jump 下降约 `31.25%`，ID switch proxy 下降约 `53.61%`。
-- `simple_iou` 继续保留为历史可复现 baseline；独立 `public_video_v2_bytetrack` 数据版已从冻结 frames 构建，共 `13662` 条样本，未覆盖历史包。
+- 2026-07-11 修复 Ultralytics 跨实例全局 ID 重置后，ByteTrack 复验仍通过固定规则：拥挤 `history_too_short` 下降约 `56.54%`，总样本增加约 `6.03%`，velocity jump 下降约 `56.25%`，ID switch proxy 下降约 `51.20%`。
+- `simple_iou` 继续保留为历史可复现 baseline；独立 `public_video_v2_bytetrack` 数据版已从冻结 frames 构建，共 `13662` 条样本，未覆盖历史包。该包和对应 checkpoint 早于实例级 ID 修复，不得称为 idsafe。
 - 6 epoch 短轮微调产出 `run_20260710_201437`：ByteTrack val FDE `23.03`（常速度 `69.91`），test FDE 从微调前 `12.99` 降至 `12.45`；夜间 val 切片小幅退化，暂保留旧 checkpoint 作为回退。
 - 新 checkpoint 的不确定度建议阈值为 `51.1550`，val 保留率约 `84.92%`；拥挤、低光和白天 serving 回归的 `ok_ratio` 分别约为 `50.98%`、`88.39%` 和 `66.63%`。
 - checkpoint 注册表审计已覆盖 3 个 profile；当前稳定、ByteTrack 和 KITTI profile 均通过 SHA-256 与契约校验。正式 ByteTrack 门禁要求选中 `public_v2_bytetrack_20260710` 且禁止静默 fallback。
 - 流式稳定性门禁连续处理 5 个 session、2250 帧：拒绝/失败为 `0`，自动 reset `4` 次，本机最近复验吞吐约 `130-135 FPS`，RSS 峰值增长低于 `1 MB`、GPU 峰值增长约 `0.35 MB`，最大活跃轨迹 `10`。
+- 三流并发门禁处理 `1956/1956` 帧，最近一次独占复验聚合吞吐 `18.62 FPS`；固定注入 `1` 次 frame-order 故障，隔离和恢复均为 `1` 次、非预期错误为 `0`，模型只加载 `1` 次且逐流两轮签名一致，最终快照为 `quiescent`。
 - serving 输出的 `quality_diagnostics` 已包含 `association_score`、`association_center_fallback`、`association_center_speed`、`association_scale_ratio` 和 `association_velocity_cosine`，可用于判断轨迹是否由 fallback 续接以及续接是否可信。
 - `export_manual_review_cases.py` 可从预测 JSONL 中按风险和场景多样性抽取人工核验样本，缓解公开视频伪标签缺少人工真值的问题；当前本地清单为 60 个样本。
 - `render_manual_review_sheet.py` 可把核验样本渲染成自包含 HTML，小图中蓝色为历史轨迹、红色为预测轨迹，并提供可选 source video 时间点链接，便于人工判断。

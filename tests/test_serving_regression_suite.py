@@ -24,6 +24,27 @@ def _row(status: str, *, future_steps: int = 5, include_tracker_flag: bool = Tru
     }
 
 
+def _summary(num_predictions: int) -> dict:
+    return {
+        "num_predictions": num_predictions,
+        "num_frames": num_predictions,
+        "ok_ratio": 1.0,
+        "no_predict_ratio": 0.0,
+        "coordinate_frame": "pixel",
+        "tracker_type": "byte_track",
+        "processing_fps": 30.0,
+        "runtime_stats": {
+            "frames_received": num_predictions,
+            "frames_processed": num_predictions,
+            "frames_rejected": 0,
+            "processing_failures": 0,
+            "session_resets": 0,
+            "order_resets": 0,
+            "max_active_tracks": num_predictions,
+        },
+    }
+
+
 class ServingRegressionSuiteTest(unittest.TestCase):
     def test_profile_command_uses_registry_without_direct_checkpoint(self) -> None:
         builder = getattr(serving_suite, "build_checkpoint_cli_args", None)
@@ -133,6 +154,76 @@ class ServingRegressionSuiteTest(unittest.TestCase):
         self.assertTrue(any("frames_rejected" in item for item in result["failures"]))
         self.assertTrue(any("processing_failures" in item for item in result["failures"]))
         self.assertTrue(any("max_active_tracks" in item for item in result["failures"]))
+
+    def test_required_quality_values_fail_closed_for_missing_zero_nonfinite_and_invalid_values(
+        self,
+    ) -> None:
+        scenario = {
+            "id": "quality_contract",
+            "min_predictions": 1,
+            "min_ok_ratio": 1.0,
+            "max_no_predict_ratio": 0.0,
+            "min_processing_fps": 10.0,
+            "max_active_tracks": 10,
+        }
+        expected = {
+            "tracker_is_byte_track": 1.0,
+            "byte_track_instance_scoped_ids": 1.0,
+        }
+
+        valid = _row("ok")
+        valid["quality_diagnostics"]["byte_track_instance_scoped_ids"] = 1.0
+        cases = {
+            "missing": _row("ok"),
+            "zero": _row("ok"),
+            "bool": _row("ok"),
+            "nan": _row("ok"),
+            "positive_infinity": _row("ok"),
+            "negative_infinity": _row("ok"),
+            "invalid_type": _row("ok"),
+        }
+        cases["zero"]["quality_diagnostics"]["byte_track_instance_scoped_ids"] = 0.0
+        cases["bool"]["quality_diagnostics"]["byte_track_instance_scoped_ids"] = True
+        cases["nan"]["quality_diagnostics"]["byte_track_instance_scoped_ids"] = float("nan")
+        cases["positive_infinity"]["quality_diagnostics"][
+            "byte_track_instance_scoped_ids"
+        ] = float("inf")
+        cases["negative_infinity"]["quality_diagnostics"][
+            "byte_track_instance_scoped_ids"
+        ] = float("-inf")
+        cases["invalid_type"]["quality_diagnostics"]["byte_track_instance_scoped_ids"] = "1.0"
+
+        passed = evaluate_scenario(
+            scenario=scenario,
+            summary=_summary(1),
+            rows=[valid],
+            required_quality_fields=[],
+            required_quality_values=expected,
+            future_steps=5,
+            coordinate_frame="pixel",
+            tracker_type="byte_track",
+        )
+        results = {
+            name: evaluate_scenario(
+                scenario=scenario,
+                summary=_summary(1),
+                rows=[row],
+                required_quality_fields=[],
+                required_quality_values=expected,
+                future_steps=5,
+                coordinate_frame="pixel",
+                tracker_type="byte_track",
+            )
+            for name, row in cases.items()
+        }
+
+        self.assertEqual(passed["status"], "pass")
+        for name, result in results.items():
+            with self.subTest(name=name):
+                self.assertEqual(result["status"], "fail")
+                self.assertTrue(
+                    any("byte_track_instance_scoped_ids" in item for item in result["failures"])
+                )
 
     def test_rejects_unexpected_checkpoint_fallback_in_formal_profile(self) -> None:
         rows = [_row("ok")]

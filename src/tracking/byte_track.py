@@ -17,6 +17,8 @@ from src.tracking.tracker import (
 class ByteTrackManager(SimpleTrackManager):
     """Adapt Ultralytics ByteTrack to the repository TrackObservation schema."""
 
+    backend_version = "ultralytics_instance_scoped_ids_v2"
+
     def __init__(
         self,
         *,
@@ -41,6 +43,22 @@ class ByteTrackManager(SimpleTrackManager):
                 "byte_track requires ultralytics and lap>=0.5.12; install requirements.txt"
             ) from exc
 
+        class InstanceScopedBYTETracker(BYTETracker):
+            """Keep Ultralytics' internal IDs local to one tracker instance."""
+
+            def reset_id(self) -> None:
+                self._instance_track_count = 0
+
+            def _next_instance_id(self) -> int:
+                self._instance_track_count += 1
+                return self._instance_track_count
+
+            def init_track(self, results, img=None):
+                tracks = super().init_track(results, img)
+                for track in tracks:
+                    track.next_id = self._next_instance_id
+                return tracks
+
         self.frame_rate = max(1, int(frame_rate))
         self.track_high_threshold = float(track_high_threshold)
         self.track_low_threshold = float(track_low_threshold)
@@ -48,7 +66,7 @@ class ByteTrackManager(SimpleTrackManager):
         self.track_buffer = max(1, int(track_buffer))
         self.match_threshold = float(match_threshold)
         self.fuse_score = bool(fuse_score)
-        self._byte_tracker_class = BYTETracker
+        self._byte_tracker_class = InstanceScopedBYTETracker
         self._byte_trackers: Dict[int, Any] = {}
         self._internal_to_project_id: Dict[tuple[int, int], int] = {}
         self._visible_track_ids: set[int] = set()
@@ -246,6 +264,7 @@ class ByteTrackManager(SimpleTrackManager):
         )
         observation.quality["tracker_is_sort_like"] = 0.0
         observation.quality["tracker_is_byte_track"] = 1.0
+        observation.quality["byte_track_instance_scoped_ids"] = 1.0
         return observation
 
     def _build_observation(
@@ -265,4 +284,5 @@ class ByteTrackManager(SimpleTrackManager):
         )
         observation.quality["tracker_is_sort_like"] = 0.0
         observation.quality["tracker_is_byte_track"] = 1.0
+        observation.quality["byte_track_instance_scoped_ids"] = 1.0
         return observation
