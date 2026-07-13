@@ -287,8 +287,8 @@ Expected: first command atomically publishes one pack only after terminal raw-so
 - Create: `configs/target_domain_finetune_public_v2_bytetrack_idsafe_v2.yaml`
 
 **Interfaces:**
-- Consumes: schema-v2 data manifest whose `clips[].usage` and `clips[].motion_samples` object declarations are the only formal split authority; source `configs/public_video_v2.yaml` is only a hash/content cross-check, while `--input` is only the declared merged-object logical-path/hash/size cross-check and is never a row-allocation source.
-- Produces: atomically published pack-local `splits/motion_samples_split_manifest.json` and deterministic train/val/test JSONL files. The test output is a fixed-order binary concatenation of manifest-declared per-clip objects, and its row count is inherited rather than observed from physical bytes.
+- Consumes: pack-local `build_envelope.json` as the cross-file authority for the current schema-v2 `manifest.json`. The envelope's exact five-key `manifest` record authenticates the bounded canonical manifest bytes; only that authenticated manifest's `clips[].usage` and `clips[].motion_samples` declarations allocate formal splits. Source `configs/public_video_v2.yaml` is only a hash/content cross-check, while `--input` is only the declared merged-object logical-path/hash/size cross-check and is never a row-allocation source. Task 3 implements a split-specific structural consumer and must not call or reuse `build_derived_motion_pack.py`'s formal verifier because that verifier reads test rows.
+- Produces: atomically published pack-local `splits/motion_samples_split_manifest.json` and deterministic train/val/test JSONL files under the exact safe schema frozen below. The split manifest copies the authenticated envelope `manifest` record unchanged into `data_manifest`. The test output is a fixed-order binary concatenation of manifest-declared per-clip objects, and its row count is inherited rather than observed from physical bytes. Read-only verification can additionally emit an exact-schema `formal_split_audit` payload plus a separate runtime envelope; runtime identity/timing/path fields never enter the canonical split or audit payload.
 
 - [ ] **Step 1: Add formal CLI and failing tests**
 
@@ -302,6 +302,9 @@ Tests require:
 
 - `--require-versioned-manifest` without both `--data-manifest` and `--pack-config` fails;
 - argument parsing branches into a dedicated formal path before legacy `read_rows()`, `summarize()`, row-based session allocation or any other JSONL row reader is called; legacy helpers are unreachable in formal mode;
+- before staging, opening any motion-sample object or calling any builder verifier, formal build and `--verify-existing` require `--data-manifest` to name pack-root `manifest.json`, then read its sibling pack-local `build_envelope.json` and the manifest with fixed positive byte bounds into one immutable snapshot. Both files must be canonical JSON; the envelope has exact top-level keys `{logical_root, manifest, schema_version, staging_ownership}`, `schema_version` is exact non-boolean integer `1`, `logical_root` equals both the manifest `logical_root` and expected pack logical root, and `staging_ownership` is exactly `{nonce}` with a 32-character lowercase hexadecimal string;
+- envelope `manifest` is exactly `{logical_path, sha256, size_bytes, row_count, schema}` with `logical_path="manifest.json"`, lowercase-hex 64-character `sha256`, exact non-boolean nonnegative integer `size_bytes`, exact non-boolean integer `row_count=1`, and `schema="idsafe_motion_pack_manifest_v2"`. Its SHA-256 and size are recomputed from the same bounded canonical manifest snapshot bytes before parsing that manifest. Missing/extra keys, strings or booleans coerced to integers, wrong versions/schemas, logical-root mismatch, envelope/manifest tampering and non-canonical encodings all fail closed before staging;
+- immediately before build publication, or before verification success/audit emission, re-read and rehash both `build_envelope.json` and `manifest.json` and require exact equality with the unified snapshot. A terminal envelope or manifest drift failure removes only owned staging and leaves zero staging directories and no published/audit output;
 - the data manifest's exact schema-v2 `clips[].usage` and self-describing `clips[].motion_samples = {logical_path, sha256, size_bytes, row_count, schema}` declarations are the sole split authority; logical paths must remain beneath the pack root and exact key/type checks reject coercions, extras, symlinks/reparse points and path escapes;
 - schema-v2 `source_pack.config.sha256` must equal the current `--pack-config` SHA-256, and the config's session/usage mapping must also equal the hashed manifest mapping;
 - a syntactically valid config with a changed role fails rather than reallocating a session;
@@ -319,13 +322,77 @@ Tests require:
 - RED fixtures wrap test bytes in a sentinel that allows only bounded binary `read(chunk_size)`, and deliberately set physical LF count different from the manifest `row_count`; build and verification must preserve/report the manifest count, proving that no hidden line counter or parser ran;
 - legacy non-formal calls without `--require-versioned-manifest` remain compatible.
 
+Freeze the canonical formal split manifest to the following exact schema. Every `int` is non-boolean and nonnegative, every `sha256` is an exact 64-character lowercase hexadecimal string, every mapping rejects missing/extra keys, every logical path is POSIX and pack-relative, and no field may be inferred from decoded test rows:
+
+```text
+top-level exact keys:
+  {artifact_kind, count_closure, data_manifest, include_qualitative,
+   logical_root, outputs, pack_config, schema_version, sessions, source_merged}
+
+artifact_kind = "idsafe_motion_samples_split_manifest"
+schema_version = exact int 1
+logical_root = authenticated data manifest logical_root
+include_qualitative = exact bool copied from the authenticated data manifest
+data_manifest = the envelope manifest record copied byte-for-value unchanged:
+  {logical_path="manifest.json", sha256, size_bytes, row_count=1,
+   schema="idsafe_motion_pack_manifest_v2"}
+pack_config = authenticated data manifest source_pack.config copied unchanged:
+  {logical_path, sha256, size_bytes, row_count, schema}
+source_merged = authenticated data manifest merged_samples copied unchanged:
+  {logical_path, sha256, size_bytes, row_count, schema}
+outputs = exact keys {train, val, test}; each role is exactly:
+  {logical_path, sha256, size_bytes, row_count,
+   schema="motion_prediction_samples_jsonl_v1", usage}
+  where usage equals its key and logical_path is respectively
+  splits/motion_samples_train.jsonl,
+  splits/motion_samples_val.jsonl, or
+  splits/motion_samples_test.jsonl
+sessions = authenticated manifest order; every item is exactly:
+  {session_id, usage, source_motion_samples, input_row_count, excluded_row_count}
+  where source_motion_samples is the exact five-key clips[].motion_samples record;
+  train/val/test use input_row_count=source row_count and excluded_row_count=0;
+  qualitative_only with include_qualitative=false uses 0/0 and is never opened;
+  qualitative_only with include_qualitative=true uses source row count/source row count
+  and is excluded from every output
+count_closure = exactly:
+  {merged_row_count, train_row_count, val_row_count, test_row_count,
+   excluded_row_count}
+```
+
+This manifest has no seed, ratios, absolute/physical/staging paths, run/time/host fields, self-hash, summaries, class/history/future distributions or test-derived statistics. Its on-disk file is declared externally as schema `idsafe_motion_samples_split_manifest_v1`.
+
+Freeze `split_audit.json` to a separate canonical safe schema:
+
+```text
+top-level exact keys:
+  {artifact_kind, count_closure, data_manifest, schema_version,
+   split_manifest, status, test_policy, verified_outputs}
+
+artifact_kind = "formal_split_audit"
+schema_version = exact int 1
+status = "pass"
+data_manifest = exact split-manifest data_manifest record
+count_closure = exact split-manifest count_closure record
+split_manifest = exactly:
+  {logical_path="splits/motion_samples_split_manifest.json", sha256, size_bytes,
+   row_count=1, schema="idsafe_motion_samples_split_manifest_v1"}
+verified_outputs = exact keys {train, val, test}; each value is the matching exact
+  six-key split-manifest output record after bounded byte SHA-256/size verification
+test_policy = exactly:
+  {mode="bounded_binary_structural_only",
+   row_count_authority="data_manifest.clips[].motion_samples.row_count",
+   rows_decoded=false}
+```
+
+The audit has no run/time/host/physical/staging fields and no self-hash; paired `--run-id`/`--output-root` puts those runtime fields only in a separate run envelope. RED fixtures require the audit's exact top-level and nested schemas and reject missing/extra keys, type coercion, schema mismatch and any test-derived field. Verification without the paired run arguments writes nothing; with the pair it exclusively creates `<output_root>/<run_id>/formal_split_audit/` and writes only `split_audit.json` plus that runtime envelope.
+
 - [ ] **Step 2: Verify RED, implement and verify GREEN**
 
 ```powershell
 py -3.11 -m unittest tests.test_split_motion_samples -v
 ```
 
-Expected after implementation: all formal and legacy tests pass.
+Expected after implementation: all formal and legacy tests pass. RED covers envelope-only tampering, manifest-only tampering, envelope/manifest extra keys and coerced scalar types, wrong envelope/data/split/audit schema versions, manifest-record mismatch, logical-root mismatch, post-snapshot envelope/manifest drift, and exact split/audit schemas. Every such failure occurs before any test row parser; preflight failures create no staging, drift failures clean owned staging, and all failures leave zero staging directories.
 
 - [ ] **Step 3: Keep the training config blind to test**
 
@@ -343,7 +410,7 @@ py -3.11 scripts/split_motion_samples.py --input datasets/motion_samples/public_
 py -3.11 scripts/split_motion_samples.py --input datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/merged_motion_samples.jsonl --output-dir datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/splits --pack-config configs/public_video_v2.yaml --data-manifest datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/manifest.json --require-versioned-manifest --verify-existing
 ```
 
-Expected: tracked worktree is clean before publication; the first split command publishes once; the second default-build command fails with an explicit refusal to overwrite; the third command succeeds as a read-only verification. Capture file and directory mtimes before verification and require exact equality afterward, zero split staging directories, and zero formal test-row parser/summarizer calls. Do not delete the published split to make a rerun pass.
+Expected: tracked worktree is clean before publication; the first split command authenticates the current canonical manifest through pack-local `build_envelope.json`, publishes once, and copies the authenticated envelope manifest record into the exact-schema split manifest; the second default-build command fails with an explicit refusal to overwrite; the third command succeeds as a read-only verification after the same unified envelope/manifest snapshot and terminal drift closure. Capture file and directory mtimes before verification and require exact equality afterward, zero split staging directories, and zero formal test-row parser/summarizer or builder-formal-verifier calls. Do not delete the published split to make a rerun pass.
 
 ---
 
