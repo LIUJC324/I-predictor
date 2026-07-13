@@ -1,0 +1,33 @@
+# Instance-safe ByteTrack data version derived only from frozen public_video_v2 frames.
+# Dry-run first; the default build publishes the canonical target exactly once.
+#   py -3.11 scripts/build_derived_motion_pack.py --config configs/public_video_v2_bytetrack_idsafe_v2.yaml --dry-run
+#   py -3.11 scripts/build_derived_motion_pack.py --config configs/public_video_v2_bytetrack_idsafe_v2.yaml
+#   py -3.11 scripts/build_derived_motion_pack.py --config configs/public_video_v2_bytetrack_idsafe_v2.yaml --verify-existing
+derived_pack:
+  name: public_video_v2_bytetrack_idsafe_v2
+  manifest_schema_version: 2
+  logical_root: public_video_v2_bytetrack_idsafe_v2
+  source_pack_config: configs/public_video_v2.yaml
+  source_root: datasets/motion_samples/public_video_v2
+  canonical_target: datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2
+  historical_canonical_roots:
+    - datasets/motion_samples/public_video_v2
+    - datasets/motion_samples/public_video_v2_bytetrack
+  tracker_type: byte_track
+  expected_tracker_contract:
+    python_version: "3.11"
+    tracker_type: byte_track
+    adapter_version: ultralytics_instance_scoped_ids_v2
+    backend_package: ultralytics
+    backend_package_version: 8.4.37
+    assignment_package: lap
+    assignment_package_version: 0.5.13
+    assignment_package_min_version: 0.5.12
+    byte_track_instance_scoped_ids: true
+  byte_track_frame_rate: 30
+  byte_track_high_threshold: 0.25
+  byte_track_low_threshold: 0.10
+  byte_track_new_track_threshold: 0.25
+  byte_track_buffer: 30
+  byte_track_match_threshold: 0.80
+  byte_track_fuse_score: true

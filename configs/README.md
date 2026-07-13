@@ -32,3 +32,8 @@
 - `yolo_field_mapping.example.json`：任意 YOLO JSON/JSONL 输出的字段映射示例。
 
 历史 AV2、MOT17 和多轮 KITTI 消融配置已移除，避免过期实验干扰当前完整训练、评估与 serving 主线。
+
+## idsafe-v2 原子派生数据包
+
+- `public_video_v2_bytetrack_idsafe_v2.yaml`：从冻结的 `public_video_v2` frames 派生实例级 ID 安全的 ByteTrack schema-v2 数据包。该 recipe 固定 tracker 合同与历史 lifecycle 参数，默认构建只允许原子发布一次；`--dry-run` 只读预检，`--verify-existing` 只读复核已发布对象的 canonical bytes、逻辑路径、SHA-256、大小、行数与 schema。
+- 历史 `public_video_v2.yaml` 与 `public_video_v2_bytetrack.yaml` 仍是只读基线，不得被 idsafe-v2 构建覆盖或原地更新。
