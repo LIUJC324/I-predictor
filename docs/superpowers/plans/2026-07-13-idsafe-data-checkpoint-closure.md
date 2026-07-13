@@ -307,6 +307,7 @@ Tests require:
 - immediately before build publication, or before verification success/audit emission, re-read and rehash both `build_envelope.json` and `manifest.json` and require exact equality with the unified snapshot. A terminal envelope or manifest drift failure removes only owned staging and leaves zero staging directories and no published/audit output;
 - the data manifest's exact schema-v2 `clips[].usage` and self-describing `clips[].motion_samples = {logical_path, sha256, size_bytes, row_count, schema}` declarations are the sole split authority; logical paths must remain beneath the pack root and exact key/type checks reject coercions, extras, symlinks/reparse points and path escapes;
 - schema-v2 `source_pack.config.sha256` must equal the current `--pack-config` SHA-256, and the config's session/usage mapping must also equal the hashed manifest mapping;
+- `source_pack.config.logical_path` is Task 2's authenticated portable `PROJECT_ROOT`-relative input identity, currently exactly `configs/public_video_v2.yaml`: resolve that identity only beneath `PROJECT_ROOT`, require its resolved path to equal the explicit `--pack-config` resolved path, and verify SHA-256/size from one bounded raw-byte snapshot before parsing its session/usage mapping. Never resolve this input identity beneath the pack root;
 - a syntactically valid config with a changed role fails rather than reallocating a session;
 - formal output order is the canonical data-manifest clip order. A dedicated opaque helper opens each test source and destination only in binary mode, repeatedly calls `read(chunk_size)` with a fixed positive bound, hashes and copies exactly those bytes, and supports neither text mode nor unbounded reads;
 - test paths fail on text open, `read()` without a positive bound, iteration, `readline`, `splitlines`, decode, `json.loads`, sample/session/class deserialization or physical newline counting. Formal test handling validates only the declared object schema/key/type contract, never row-level JSON;
@@ -322,7 +323,7 @@ Tests require:
 - RED fixtures wrap test bytes in a sentinel that allows only bounded binary `read(chunk_size)`, and deliberately set physical LF count different from the manifest `row_count`; build and verification must preserve/report the manifest count, proving that no hidden line counter or parser ran;
 - legacy non-formal calls without `--require-versioned-manifest` remain compatible.
 
-Freeze the canonical formal split manifest to the following exact schema. Every `int` is non-boolean and nonnegative, every `sha256` is an exact 64-character lowercase hexadecimal string, every mapping rejects missing/extra keys, every logical path is POSIX and pack-relative, and no field may be inferred from decoded test rows:
+Freeze the canonical formal split manifest to the following exact schema. Every `int` is non-boolean and nonnegative, every `sha256` is an exact 64-character lowercase hexadecimal string, every mapping rejects missing/extra keys, and no field may be inferred from decoded test rows. Logical paths follow the two disjoint namespaces defined immediately after the schema rather than one common resolution root:
 
 ```text
 top-level exact keys:
@@ -361,6 +362,8 @@ count_closure = exactly:
 
 This manifest has no seed, ratios, absolute/physical/staging paths, run/time/host fields, self-hash, summaries, class/history/future distributions or test-derived statistics. Its on-disk file is declared externally as schema `idsafe_motion_samples_split_manifest_v1`.
 
+Path namespace is exact and fail-closed. All pack objects and outputs -- `data_manifest.logical_path`, `source_merged.logical_path`, every `sessions[].source_motion_samples.logical_path`, every `outputs.*.logical_path`, audit `split_manifest.logical_path` and its `verified_outputs` records -- are pack-relative POSIX identities and resolve only beneath the authenticated pack root. `pack_config.logical_path` is the sole project-input exception: it remains the Task 2-authenticated portable `PROJECT_ROOT`-relative identity `configs/public_video_v2.yaml`, resolves only beneath `PROJECT_ROOT`, must resolve equal to the explicitly supplied `--pack-config`, and is checked against that file's exact bounded raw bytes/hash/size; it must never be joined to the pack root. Conversely, no pack-object path may be resolved beneath `PROJECT_ROOT`. Every stored logical path in either namespace rejects absolute paths, drive-qualified paths, UNC forms, backslashes and `.` or `..` segments before any file open or staging creation.
+
 Freeze `split_audit.json` to a separate canonical safe schema:
 
 ```text
@@ -392,7 +395,7 @@ The audit has no run/time/host/physical/staging fields and no self-hash; paired 
 py -3.11 -m unittest tests.test_split_motion_samples -v
 ```
 
-Expected after implementation: all formal and legacy tests pass. RED covers envelope-only tampering, manifest-only tampering, envelope/manifest extra keys and coerced scalar types, wrong envelope/data/split/audit schema versions, manifest-record mismatch, logical-root mismatch, post-snapshot envelope/manifest drift, and exact split/audit schemas. Every such failure occurs before any test row parser; preflight failures create no staging, drift failures clean owned staging, and all failures leave zero staging directories.
+Expected after implementation: all formal and legacy tests pass. RED covers envelope-only tampering, manifest-only tampering, envelope/manifest extra keys and coerced scalar types, wrong envelope/data/split/audit schema versions, manifest-record mismatch, logical-root mismatch, post-snapshot envelope/manifest drift, and exact split/audit schemas. Confused-root fixtures place a byte-identical decoy at `<pack_root>/configs/public_video_v2.yaml`, pass an explicit byte-identical config copy outside the authenticated `PROJECT_ROOT` identity, and place pack-object decoys beneath `PROJECT_ROOT`; all are rejected or remain unopened, proving project-input and pack-object resolution cannot substitute for each other. Separate fixtures reject absolute, drive-qualified, UNC, backslash and dot-segment logical paths. Every such failure occurs before any test row parser; preflight failures create no staging, drift failures clean owned staging, and all failures leave zero staging directories.
 
 - [ ] **Step 3: Keep the training config blind to test**
 
