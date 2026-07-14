@@ -522,13 +522,213 @@ The physical full-pack comparison consumes the tracked lock as its only semantic
 
 The comparison is frozen data-audit evidence only and is never passed to the selector. The same child separately emits `selection_pack_view.json` with `artifact_kind: val_only_selection_view`, full comparison SHA-256 as lineage only, val manifest/session hashes, val class/scene membership and val-only summary fields. It contains no test partition, test session ID, test count, test metric, per-clip test field or `selection_pack_view_sha256` self-field. After writing canonical bytes, the child computes the file SHA-256 and records it in the external `pack_comparison/control_record.json`; canonical lineage decision/evaluation/selection objects copy that externally verified digest. Source frames drift, session usage drift, duplicate sessions, missing fields or NaN/Infinity fail closed. Same inputs produce identical canonical bytes/digest; changing any view byte makes control-record and downstream lineage verification fail.
 
+Freeze the Task 4 schemas before implementation. Every mapping below rejects missing or extra keys; every integer is exact non-boolean and nonnegative; hashes are lowercase 64-hex; all canonical JSON uses UTF-8, sorted keys, compact separators and one trailing LF. A `safe_object` is exactly `{logical_path, sha256, size_bytes, row_count, schema}`. A `split_object` is exactly the same five keys plus `usage`, whose value equals its partition key. Canonical child-artifact paths are relative to the run root and start with `pack_comparison/`; tracked input paths are portable `PROJECT_ROOT`-relative paths. Neither namespace accepts absolute, drive/UNC, backslash, ADS, device-name or dot-segment paths.
+
+The tracked comparison config is exactly:
+
+```text
+top-level keys:
+  {artifact_kind, schema_version, legacy_inventory_lock, idsafe_recipe,
+   idsafe_data_manifest, idsafe_split_manifest,
+   expected_legacy_logical_root, expected_idsafe_logical_root,
+   legacy_checkpoint_input_provenance}
+artifact_kind = "idsafe_pack_comparison_config"
+schema_version = 1
+legacy_inventory_lock = "configs/idsafe_legacy_inventory_lock.yaml"
+idsafe_recipe = "configs/public_video_v2_bytetrack_idsafe_v2.yaml"
+idsafe_data_manifest =
+  "datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/manifest.json"
+idsafe_split_manifest =
+  "datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/splits/motion_samples_split_manifest.json"
+expected_legacy_logical_root = "public_video_v2_bytetrack"
+expected_idsafe_logical_root = "public_video_v2_bytetrack_idsafe_v2"
+legacy_checkpoint_input_provenance = "legacy_unbound"
+```
+
+Before any motion object is opened, the comparison child derives the sibling pack-local `build_envelope.json` from the fixed idsafe manifest path and authenticates one bounded immutable metadata snapshot in this order: canonical exact-schema build envelope -> its five-key manifest record -> canonical schema-v2 manifest bytes -> canonical formal split-manifest bytes. It requires `split_manifest.data_manifest` to equal the envelope manifest record byte-for-value, `split_manifest.pack_config == manifest.source_pack.config`, `split_manifest.source_merged == manifest.merged_samples`, and every split session/usage/count/output record to equal the manifest-derived Task 3 authority. This is a dedicated structural consumer and must not call the builder formal verifier or any legacy/test row reader. Envelope, manifest, split manifest, source config, idsafe recipe, legacy lock, every bounded binary input and every permitted parsed train/val input are descriptor-bound snapshots; immediately before child publication they are re-opened and must retain plain ancestry, opened-fd identity, exact bytes/hash/size and authority relationships. Synchronized manifest/split/object substitution, even if internally self-consistent, therefore fails against the envelope and tracked-input chain.
+
+The tracked legacy lock is exactly:
+
+```text
+top-level keys:
+  {artifact_kind, schema_version, logical_root, objects, frozen_frames,
+   session_usage, tracker_projection, legacy_checkpoint_input_provenance}
+artifact_kind = "idsafe_legacy_inventory_lock"
+schema_version = 1
+logical_root = "public_video_v2_bytetrack"
+objects exact keys =
+  {source_config, recipe, pack_manifest, merged_samples, split_manifest, splits}
+objects.splits exact keys = {train, val, test}; values are split_object
+frozen_frames = manifest-order list of exactly ten items, each exactly
+  {session_id, object}; object is safe_object and its logical path is the fixed
+  legacy PROJECT_ROOT-relative frames path
+session_usage = exact ten-key session-to-role mapping
+tracker_projection = the exact twelve-key mapping frozen above
+legacy_checkpoint_input_provenance = "legacy_unbound"
+```
+
+`pack_comparison.json` is schema `idsafe_pack_comparison_v1` and has exact top-level keys:
+
+```text
+{artifact_kind, schema_version, comparison_config, legacy_inventory_lock,
+ legacy, idsafe, byte_equivalence, train_val_statistics, test_policy}
+artifact_kind = "idsafe_pack_comparison"
+schema_version = 1
+comparison_config and legacy_inventory_lock = safe_object
+legacy exact keys =
+  {logical_root, source_config, recipe, pack_manifest, merged_samples,
+   split_manifest, splits, frozen_frames, session_usage, tracker_projection,
+   legacy_checkpoint_input_provenance}
+idsafe exact keys =
+  {logical_root, source_config, recipe, data_manifest, merged_samples,
+   split_manifest, splits, source_frames, session_usage, tracker_contract}
+legacy.splits and idsafe.splits exact keys = {train, val, test}; values are split_object
+legacy.frozen_frames and idsafe.source_frames are sorted ten-item lists of
+  {session_id, object}; only bounded-byte verified source_frames may enter
+byte_equivalence exact keys =
+  {merged_bytes_equal, train_bytes_equal, val_bytes_equal, test_bytes_equal,
+   session_usage_equal, all_data_bytes_and_sessions_equal}
+train_val_statistics exact keys = {legacy, idsafe}; each generation is exactly
+  {train, val}; each partition summary is exactly
+  {row_count, session_count, session_ids, class_counts,
+   history_length_counts, future_length_counts}
+test_policy exactly =
+  {mode="bounded_binary_structural_only",
+   old_row_count_authority="legacy_inventory_lock.objects.splits.test.row_count",
+   new_row_count_authority="data_manifest.clips[].motion_samples.row_count",
+   rows_decoded=false}
+```
+
+Every value in `byte_equivalence` and `test_policy.rows_decoded` is an exact bool. `all_data_bytes_and_sessions_equal` is exactly the logical AND of the other five equivalence booleans; no implementation may set it independently. Object schemas are field-constant: comparison config `idsafe_pack_comparison_config_yaml_v1`, legacy lock `idsafe_legacy_inventory_lock_yaml_v1`, legacy manifest `legacy_motion_pack_manifest_v1`, legacy split manifest `legacy_motion_split_manifest_v1`, idsafe data manifest `idsafe_motion_pack_manifest_v2`, idsafe split manifest `idsafe_motion_samples_split_manifest_v1`, motion JSONL `motion_prediction_samples_jsonl_v1`, frames JSONL `frame_detections_jsonl_v1`, comparison `idsafe_pack_comparison_v1`, view `val_only_selection_view_v1`, initial state `idsafe_initial_lineage_state_v1`, control record `idsafe_pack_comparison_control_record_v1`, and index `idsafe_pack_comparison_index_v1`. Every safe/split object validator receives and enforces the expected constant rather than accepting an arbitrary non-empty schema.
+
+Statistics parse only already-authenticated aggregate train/val files. `session_ids`, class keys and length keys are sorted; class is the last history state's `class_name`, matching the historical splitter summary. Physical parsed row count and session membership must equal their authority. No statistics mapping has a `test` key.
+
+`selection_pack_view.json` is schema `val_only_selection_view_v1` and has exact keys:
+
+```text
+{artifact_kind, schema_version, full_comparison, data_manifest, split_manifest,
+ val_split, val_sessions, val_session_membership_sha256,
+ val_class_membership, val_scene_membership, val_summary}
+artifact_kind = "val_only_selection_view"
+schema_version = 1
+full_comparison = safe_object for
+  "pack_comparison/pack_comparison.json" with schema idsafe_pack_comparison_v1
+data_manifest and split_manifest = authenticated safe_object records
+val_split = the exact idsafe val split_object
+val_sessions = sorted list; every item is exactly
+  {session_id, scene_tags, source_motion_samples}
+val_session_membership_sha256 = SHA-256 of canonical(val_sessions)
+val_class_membership = sorted keys of val_summary.class_counts
+val_scene_membership = sorted mapping from authenticated scene tag to sorted
+  val session IDs
+val_summary = the exact idsafe val partition summary
+```
+
+The view contains no full comparison payload, test partition/session/count/scene/class field, runtime field or self-hash. The only full-comparison value is its external object record.
+
+The child also emits `initial_lineage_state.json`, `control_record.json` and `run_envelope.json`. Their exact schemas are:
+
+```text
+initial_lineage_state.json (schema idsafe_initial_lineage_state_v1):
+  {artifact_kind, schema_version, initial_state, allowed_next_states,
+   pack_comparison, selection_pack_view, legacy_inventory_lock_sha256,
+   data_manifest_sha256, split_manifest_sha256, data_equivalence,
+   legacy_checkpoint_input_provenance}
+  artifact_kind = "idsafe_initial_lineage_state"
+  initial_state is one of the two initial states
+  allowed_next_states = ["candidate_trained_selection_required"]
+  pack_comparison and selection_pack_view = exact safe_object records
+  data_equivalence equals byte_equivalence.all_data_bytes_and_sessions_equal
+  legacy_checkpoint_input_provenance = "legacy_unbound"
+  schema_version = exact int 1; data_equivalence = exact bool and equals the
+    comparison conjunction; every SHA field is exact lowercase 64-hex
+
+control_record.json (schema idsafe_pack_comparison_control_record_v1):
+  {artifact_kind, schema_version, status, comparison_config,
+   legacy_inventory_lock, data_manifest, split_manifest, pack_comparison,
+   selection_pack_view, initial_lineage_state}
+  artifact_kind = "idsafe_pack_comparison_control_record"
+  schema_version = exact int 1; status = "pass";
+  every other value is an exact safe_object with its field-constant schema
+
+run_envelope.json (runtime-only schema idsafe_pack_comparison_run_envelope_v1):
+  {artifact_kind, schema_version, status, run_id, component, command,
+   started_at_utc, completed_at_utc, git_revision, git_dirty, control_record}
+  artifact_kind = "idsafe_pack_comparison_run_envelope"
+  schema_version = exact int 1; component = "pack_comparison"; status = "pass"
+  run_id is one portable component; command is a non-empty ordered list of exact
+    strings; started_at_utc/completed_at_utc are RFC3339 UTC strings ending Z;
+  git_revision is lowercase 40-hex; git_dirty is exact bool
+  control_record = exact safe_object
+```
+
+Canonical data artifacts contain no run/time/host/physical/staging fields. The child writes exactly the five files above inside an exclusively created `pack_comparison/` component. The output root must already exist and be plain. The four canonical files before the envelope form the complete object-record chain; publication descriptor-rehashes their actual bytes as the final canonical check. `run_envelope.json` has no self/external record: it is compared to the in-memory expected canonical bytes after write, followed by no mutating callback. Foreign/replaced directories are preserved.
+
+Every run root has one exact canonical `run_context.json` shared by all formal children:
+
+```text
+{artifact_kind, schema_version, run_id, git_revision, git_dirty,
+ git_dirty_paths, git_dirty_content_sha256, owner_mode}
+artifact_kind = "idsafe_run_context"
+schema_version = exact int 1
+run_id = one portable component
+git_revision = current lowercase 40-hex commit
+git_dirty = exact bool
+git_dirty_paths = sorted unique portable PROJECT_ROOT-relative paths
+git_dirty_content_sha256 = SHA-256 of the canonical sorted
+  {path, status, blob_sha256} dirty-entry list, or canonical empty-list hash
+owner_mode = one of
+  {standalone_pretraining, selection_staging, authority_parent}
+```
+
+Task 4 adds required `--run-owner-mode {standalone_pretraining,selection_staging,authority_parent}`. `standalone_pretraining` and `selection_staging` may exclusively bootstrap a missing run root plus context; `authority_parent` requires the parent-created root/context to exist and never bootstraps it. A bootstrap failure removes context/root only when both identities and exact owned bytes still match and no foreign entry exists. Any existing root is joined only when its context owner mode equals the flag and exact run ID, current revision, dirty flag/paths/content hash and schema match. An existing root without the exact context is rejected. Later evaluator/selector children join a `selection_staging` context only after the same checks; authority children join only `authority_parent`. Tasks 9-11 reuse this schema and may never append to a closed/sealed run. In every mode `pack_comparison/` is exclusive and never overwritten.
+
+Path authority is field-specific and must be implemented as four separate resolvers:
+
+```text
+PROJECT_ROOT-relative tracked inputs:
+  comparison config and its locator values idsafe_data_manifest /
+  idsafe_split_manifest, legacy lock, every legacy lock object, idsafe recipe,
+  source config
+idsafe-pack-relative objects:
+  after resolving the config locators: sibling build envelope and embedded
+  manifest.json / splits/... records, canonical frames/motion/diagnostics,
+  merged and split objects
+raw-source-pack-relative objects:
+  idsafe clips[].source_frames only, resolved beneath the authenticated recipe
+  source_root after requiring source_config.pack.output_root to equal it
+run/output-root-relative artifacts:
+  pack_comparison/* and fixed-index runs/<run_id>/pack_comparison/* records
+```
+
+No token may cross resolver domains. In particular identical `clips/<session>/frames.jsonl` tokens for `source_frames` and canonical `frames` resolve under different authenticated roots. All four resolvers reject path escape, alternate root, symlink/junction/reparse at any ancestor, ADS/device names, source aliases and post-snapshot replacement. Confused-root RED fixtures place byte-identical decoys in every other domain and require zero opens there.
+
+The fixed global `outputs/idsafe_pretraining/pack_comparison_index.json` is exact canonical schema `idsafe_pack_comparison_index_v1`:
+
+```text
+{artifact_kind, schema_version, control_record, pack_comparison,
+ selection_pack_view, initial_lineage_state}
+artifact_kind = "idsafe_pack_comparison_index"
+schema_version = 1
+all four values are safe_object records whose logical paths are relative to
+outputs/idsafe_pretraining and begin
+  runs/<run_id>/pack_comparison/
+```
+
+The parent publisher accepts only a source matching that fixed run-local shape, reopens and validates the complete control-record chain under one per-key cross-process lock, and exclusively publishes the fixed index. Identical existing canonical bytes are an idempotent no-op; different bytes fail closed. The index is a non-authoritative pointer and contains no copied train/val/test statistics.
+
+The source boundary is exact: after normalization and plain-ancestry checks, publisher input must be
+`PROJECT_ROOT/outputs/idsafe_pretraining/runs/<portable_run_id>/pack_comparison/control_record.json`; no other output root or equivalent external copy is accepted. Its exact run context must also have `owner_mode == "standalone_pretraining"`; a byte-equivalent comparison bootstrapped as `selection_staging` or joined as `authority_parent` is not eligible for the fixed pretraining index. Before constructing the index and again immediately before atomic target publication, it descriptor-binds and rehashes the control record, comparison, view and initial-state chain, validates the exact component inventory plus run context/revision, and requires every logical path/hash/size/schema to match. The fixed target lock serializes publishers but is never treated as a source lock. RED covers external same-byte source copies, ancestor reparse, source component replacement, synchronized control/artifact tampering and source drift while waiting for the target lock.
+
+“Complete source chain” in the previous paragraph additionally includes every control-record input safe object: comparison config, legacy lock, data manifest and split manifest. The publisher parses only the exact-hashed comparison config to resolve the tracked idsafe manifest locator, then repeats the bounded `build_envelope -> manifest -> split_manifest.data_manifest` authentication and revalidates the tracked recipe/source-config bindings. It bounded-hashes every current physical object represented in the comparison (legacy locked inventory, idsafe merged/splits/source_frames and train/val/test split objects) against the canonical comparison without re-parsing old manifests or any test row. The first complete snapshot occurs before waiting for the target lock; the second occurs while holding it immediately before index publication. Thus the index is a pointer to evidence whose generated artifacts and direct input authorities are both still current, rather than merely a historical snapshot.
+
 Add paired CLI semantics:
 
 ```text
---run-id idsafe_fixture_run --output-root outputs/test_runs
+--run-id idsafe_fixture_run --output-root outputs/test_runs --run-owner-mode standalone_pretraining
 ```
 
-Both flags together write only `outputs/test_runs/idsafe_fixture_run/pack_comparison/`; either alone fails. RED tests materialize the view digest from exact on-disk bytes, reject a self-hash field and catch one-byte tampering before evaluator/selector use. Output-confinement proves the child cannot update `pack_comparison_index.json` or any other run-root-external path. Task 4 parent-control-plane tests cover only fixed `pack_comparison_index` publication plus common per-key lock, atomic-file and canonical target-resolution primitives. The publisher CLI accepts no `--target` or `--target-root`; `--kind pack-comparison-index` internally resolves exactly `outputs/idsafe_pretraining/pack_comparison_index.json`. A pure `candidate_bundle_target(sha256)` resolver may validate a 64-hex digest and derive the fixed content-addressed path for Task 5, but Task 4 does not validate, copy or publish a candidate bundle/index.
+The paired path flags plus owner mode write root-level `run_context.json` only when this child validly bootstraps the run, then write only `outputs/test_runs/idsafe_fixture_run/pack_comparison/`; a joined run writes only the component. Either path flag alone, a missing owner mode, or an owner-mode/context mismatch fails. RED tests materialize the view digest from exact on-disk bytes, reject a self-hash field and catch one-byte tampering before evaluator/selector use. Output-confinement proves the child cannot update `pack_comparison_index.json` or any other run-root-external path. Task 4 parent-control-plane tests cover only fixed `pack_comparison_index` publication plus common per-key lock, atomic-file and canonical target-resolution primitives. The publisher CLI accepts no `--target` or `--target-root`; `--kind pack-comparison-index` internally resolves exactly `outputs/idsafe_pretraining/pack_comparison_index.json`. A pure `candidate_bundle_target(sha256)` resolver may validate a 64-hex digest and derive the fixed content-addressed path for Task 5, but Task 4 does not validate, copy or publish a candidate bundle/index.
 
 - [ ] **Step 3: Implement, verify and commit**
 
@@ -546,7 +746,7 @@ Expected: canonical payload is deterministic; run envelope records run ID, UTC t
 ```powershell
 $pretrainRunId = "idsafe_pretrain_{0}" -f (Get-Date).ToUniversalTime().ToString("yyyyMMddTHHmmssZ")
 $pretrainOutputRoot = "outputs/idsafe_pretraining/runs"
-py -3.11 scripts/compare_motion_packs.py --config configs/idsafe_pack_comparison.yaml --run-id $pretrainRunId --output-root $pretrainOutputRoot
+py -3.11 scripts/compare_motion_packs.py --config configs/idsafe_pack_comparison.yaml --run-id $pretrainRunId --output-root $pretrainOutputRoot --run-owner-mode standalone_pretraining
 if ($LASTEXITCODE -ne 0) { throw "pack comparison child failed" }
 $comparisonRecord = "$pretrainOutputRoot/$pretrainRunId/pack_comparison/control_record.json"
 py -3.11 scripts/publish_idsafe_control_record.py --kind pack-comparison-index --source $comparisonRecord
@@ -616,7 +816,11 @@ Expected: tracked worktree is clean.
 
 ```powershell
 $pretrainIndex = Get-Content outputs/idsafe_pretraining/pack_comparison_index.json -Raw | ConvertFrom-Json
-$lineageDecision = $pretrainIndex.pack_comparison
+$lineageRecord = $pretrainIndex.initial_lineage_state
+$lineageDecision = Join-Path "outputs/idsafe_pretraining" $lineageRecord.logical_path
+$lineageItem = Get-Item -LiteralPath $lineageDecision
+$lineageSha = (Get-FileHash -LiteralPath $lineageDecision -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($lineageSha -ne $lineageRecord.sha256 -or $lineageItem.Length -ne $lineageRecord.size_bytes -or $lineageRecord.schema -ne "idsafe_initial_lineage_state_v1") { throw "initial lineage state index binding failed" }
 $trainRunId = "idsafe_train_{0}" -f (Get-Date).ToUniversalTime().ToString("yyyyMMddTHHmmssZ")
 $trainOutputRoot = "outputs/idsafe_candidate_runs"
 py -3.11 scripts/train_motion_predictor.py --config configs/target_domain_finetune_public_v2_bytetrack_idsafe_v2.yaml --reinit-schedule --lineage-decision $lineageDecision --run-id $trainRunId --output-root $trainOutputRoot --require-clean-source
@@ -976,7 +1180,7 @@ git status --porcelain=v1 --untracked-files=all
 $stagingRunId = "idsafe_selection_{0}" -f (Get-Date).ToUniversalTime().ToString("yyyyMMddTHHmmssZ")
 $stagingOutputRoot = "outputs/idsafe_staging"
 py -3.11 scripts/materialize_idsafe_candidate_configs.py --candidate-bundle $candidateBundle --baseline-config configs/baseline_comparison_public_v2_bytetrack_idsafe_v2.yaml --evaluation-config configs/idsafe_checkpoint_evaluation.yaml --selection-config configs/idsafe_checkpoint_selection.yaml --config-lock configs/idsafe_candidate_config_lock.yaml --verify-existing
-py -3.11 scripts/compare_motion_packs.py --config configs/idsafe_pack_comparison.yaml --run-id $stagingRunId --output-root $stagingOutputRoot
+py -3.11 scripts/compare_motion_packs.py --config configs/idsafe_pack_comparison.yaml --run-id $stagingRunId --output-root $stagingOutputRoot --run-owner-mode selection_staging
 $selectionView = "$stagingOutputRoot/$stagingRunId/pack_comparison/selection_pack_view.json"
 $comparisonControl = "$stagingOutputRoot/$stagingRunId/pack_comparison/control_record.json"
 py -3.11 scripts/run_idsafe_checkpoint_evaluation.py --config configs/idsafe_checkpoint_evaluation.yaml --selection-pack-view $selectionView --comparison-control-record $comparisonControl --candidate-bundle $candidateBundle --phase selection --run-id $stagingRunId --output-root $stagingOutputRoot
