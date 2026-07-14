@@ -1,0 +1,47 @@
+# Short target-domain finetune on the authenticated idsafe ByteTrack public-video v2 pack.
+# Build the formal split once, verify it, then train while preserving loaded weights and
+# restarting only the short-run schedule:
+#   python scripts/train_motion_predictor.py --config configs/target_domain_finetune_public_v2_bytetrack_idsafe_v2.yaml --reinit-schedule
+project_name: i_predictor_public_video_v2_bytetrack_idsafe_v2
+seed: 42
+
+data:
+  train_samples_path: ./datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/splits/motion_samples_train.jsonl
+  val_samples_path: ./datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/splits/motion_samples_val.jsonl
+  split_manifest: ./datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/splits/motion_samples_split_manifest.json
+  data_version_manifest: ./datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/manifest.json
+  pack_config: ./configs/public_video_v2.yaml
+
+model:
+  architecture: transformer_fusion
+  state_dim: 10
+  quality_dim: 6
+  error_dim: 4
+  hidden_dim: 128
+  future_steps: 5
+  spatial_channels: 6
+  transformer_layers: 3
+  transformer_heads: 8
+  transformer_ff_dim: 512
+  dropout: 0.1
+  max_history_len: 32
+
+train:
+  epochs: 6
+  batch_size: 16
+  num_workers: 0
+  lr: 0.000025
+  weight_decay: 0.0001
+  point_loss_weight: 1.0
+  velocity_loss_weight: 0.2
+  uncertainty_loss_weight: 0.0
+  lr_scheduler: cosine
+  warmup_epochs: 1
+  min_lr_ratio: 0.1
+  grad_clip_norm: 1.0
+  early_stop_patience: 3
+  tensorboard: false
+  amp: true
+  device: auto
+  resume_from: outputs/train_runs/run_20260624_010107/best.pt
+  output_dir: ./outputs/train_runs
