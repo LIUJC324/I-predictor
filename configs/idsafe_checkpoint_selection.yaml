@@ -1,0 +1,18 @@
+artifact_kind: idsafe_checkpoint_selection_config
+schema_version: 1
+candidate_binding: unresolved
+evaluation_config: configs/idsafe_checkpoint_evaluation.yaml
+historical_checkpoint_id: public_v2_bytetrack_20260710
+constant_velocity_id: constant_velocity
+rules:
+  candidate_better_than_constant_velocity_fde: true
+  max_overall_fde_ratio_vs_historical: 1.02
+  minimum_class_sample_count: 20
+  minimum_scene_sample_count: 20
+  max_scene_fde_ratio_vs_historical: 1.10
+  max_matched_retention_fde_ratio_vs_historical: 1.02
+  matched_retention_target: 0.80
+  matched_retention_tolerance: 0.01
+required_class_slices: [car, person]
+required_scene_slices: [night, low_light, crowded, mixed_traffic]
+allow_checkpoint_fallback: false
