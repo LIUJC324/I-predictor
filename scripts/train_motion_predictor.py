@@ -12,7 +12,6 @@ import random
 import re
 import sys
 from copy import deepcopy
-from dataclasses import dataclass
 from datetime import datetime
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
@@ -318,16 +317,38 @@ def _dependency_versions() -> dict[str, object]:
     }
 
 
-@dataclass(frozen=True, slots=True)
 class FormalTrainingPlan:
-    bound_inputs: tuple[tuple[Path, str, int], ...]
-    component_dir: Path
-    effective_config: dict[str, object]
-    input_provenance: dict[str, object]
-    input_provenance_raw: bytes
-    lineage_transition: dict[str, str]
-    resume_path: Path | None
-    source_git_state: dict[str, object]
+    __slots__ = (
+        "bound_inputs",
+        "component_dir",
+        "effective_config",
+        "input_provenance",
+        "input_provenance_raw",
+        "lineage_transition",
+        "resume_path",
+        "source_git_state",
+    )
+
+    def __init__(
+        self,
+        *,
+        bound_inputs: tuple[tuple[Path, str, int], ...],
+        component_dir: Path,
+        effective_config: dict[str, object],
+        input_provenance: dict[str, object],
+        input_provenance_raw: bytes,
+        lineage_transition: dict[str, str],
+        resume_path: Path | None,
+        source_git_state: dict[str, object],
+    ) -> None:
+        self.bound_inputs = bound_inputs
+        self.component_dir = component_dir
+        self.effective_config = effective_config
+        self.input_provenance = input_provenance
+        self.input_provenance_raw = input_provenance_raw
+        self.lineage_transition = lineage_transition
+        self.resume_path = resume_path
+        self.source_git_state = source_git_state
 
 
 def _formal_arguments(args: argparse.Namespace) -> bool:

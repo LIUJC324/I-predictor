@@ -306,6 +306,12 @@ class TrainingProvenanceTests(unittest.TestCase):
             "git_revision": "a" * 40,
         }
 
+    def test_eval_dynamic_loader_can_import_training_helpers(self) -> None:
+        from scripts.eval_motion_predictor import _load_train_helpers
+
+        helpers = _load_train_helpers()
+        self.assertTrue(callable(helpers.build_train_val_datasets))
+
     def test_formal_preflight_never_opens_test_and_binds_transition(self) -> None:
         from scripts import train_motion_predictor as training
 
