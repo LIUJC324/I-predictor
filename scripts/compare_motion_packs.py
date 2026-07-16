@@ -21,6 +21,11 @@ from typing import Any, Iterable, Mapping, Sequence
 
 import yaml
 
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
 from src.prediction.idsafe_lineage import (
     classify_initial_lineage,
     validate_initial_lineage_state,
@@ -28,7 +33,6 @@ from src.prediction.idsafe_lineage import (
 )
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
 _CHUNK = 1024 * 1024
 _MAX_METADATA = 32 * 1024 * 1024
 _MAX_BINARY = 512 * 1024 * 1024

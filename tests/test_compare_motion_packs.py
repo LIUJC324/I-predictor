@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from dataclasses import dataclass
@@ -699,6 +701,19 @@ class CompareMotionPacksTests(unittest.TestCase):
                 self.assertEqual((left / name).read_bytes(), (right / name).read_bytes())
 
     def test_config_schema_and_paired_cli_are_strict(self) -> None:
+        project_root = Path(__file__).resolve().parents[1]
+        direct_help = subprocess.run(
+            [
+                sys.executable,
+                str(project_root / "scripts" / "compare_motion_packs.py"),
+                "--help",
+            ],
+            cwd=project_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(direct_help.returncode, 0, direct_help.stderr)
         parser = comparison.build_parser()
         with self.assertRaises(SystemExit):
             parser.parse_args(["--config", "configs/idsafe_pack_comparison.yaml"])
