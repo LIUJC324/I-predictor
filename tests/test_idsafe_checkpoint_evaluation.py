@@ -45,15 +45,18 @@ class IdsafeCheckpointEvaluationTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 baseline._formal_component(baseline_args)
 
-    def test_unresolved_template_is_structural_only(self) -> None:
+    def test_materialized_config_is_formal_and_unresolved_projection_is_structural_only(self) -> None:
         from scripts import run_idsafe_checkpoint_evaluation as evaluation
 
         config = evaluation.load_config(
             PROJECT_ROOT / "configs/idsafe_checkpoint_evaluation.yaml"
         )
-        evaluation.validate_evaluation_config(config, allow_unresolved=True)
+        evaluation.validate_evaluation_config(config, allow_unresolved=False)
+        structural = dict(config)
+        structural["candidate_binding"] = "unresolved"
+        evaluation.validate_evaluation_config(structural, allow_unresolved=True)
         with self.assertRaisesRegex(ValueError, "unresolved"):
-            evaluation.validate_evaluation_config(config, allow_unresolved=False)
+            evaluation.validate_evaluation_config(structural, allow_unresolved=False)
 
     def test_selection_authority_never_opens_full_comparison_or_test(self) -> None:
         from scripts import run_idsafe_checkpoint_evaluation as evaluation

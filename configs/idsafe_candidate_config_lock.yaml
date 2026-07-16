@@ -1,0 +1,28 @@
+artifact_kind: idsafe_candidate_config_lock
+candidate_binding:
+  allow_checkpoint_fallback: false
+  candidate_bundle_sha256: 6bcf60fa56b24c7565a64d300609bf3d2952c8e0b5b24ab4c7bb37b653abfb09
+  checkpoint_id: public_v2_bytetrack_idsafe_v2_e7054e7e500d
+  checkpoint_path: outputs/idsafe_candidates/sha256/6bcf60fa56b24c7565a64d300609bf3d2952c8e0b5b24ab4c7bb37b653abfb09/best.pt
+  checkpoint_sha256: e7054e7e500d13f93653c4a17e36e04c98834a20adde01e7821478ae5f1970b2
+  input_provenance_sha256: 5e9b7354effb3f3378c24db4693fe67c3ca62236938282434f3e1b2000217427
+configs:
+  baseline:
+    logical_path: configs/baseline_comparison_public_v2_bytetrack_idsafe_v2.yaml
+    raw_sha256: 2e2b1e98af48f7e83cca16a919daa03d57771493823e9ba2ceaa221282b9cef5
+    effective_sha256: ed7dafa603f1749de3fa018f295f2bdba518ac4e272d03b4c6a4310474bbe50a
+    size_bytes: 1438
+  evaluation:
+    logical_path: configs/idsafe_checkpoint_evaluation.yaml
+    raw_sha256: 5c90c1b5e912d7f1ee3cc023e2481ffddde76e03d87bb2ad2a2402ca19e3994d
+    effective_sha256: aff852aeee96ca072bc8786c1dd1b9580b9e469ade6c1309493038a8f366fc2c
+    size_bytes: 2176
+  selection:
+    logical_path: configs/idsafe_checkpoint_selection.yaml
+    raw_sha256: 5db5e753cb72dfef043f326fdc71a4942954cb7614ca397c23e79411345cd733
+    effective_sha256: 0b0e177bab810601f11832cb2dbae0199ea2675bf9f2fd328fcdd4b52d1bec36
+    size_bytes: 1045
+lineage_transition:
+  from_state: candidate_trained_selection_required
+  to_state: candidate_configs_frozen_selection_required
+schema_version: 1

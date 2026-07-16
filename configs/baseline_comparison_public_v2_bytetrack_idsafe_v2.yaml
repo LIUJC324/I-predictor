@@ -1,24 +1,34 @@
 artifact_kind: idsafe_baseline_comparison_config
 schema_version: 1
-candidate_binding: unresolved
+candidate_binding:
+  allow_checkpoint_fallback: false
+  candidate_bundle_sha256: 6bcf60fa56b24c7565a64d300609bf3d2952c8e0b5b24ab4c7bb37b653abfb09
+  checkpoint_id: public_v2_bytetrack_idsafe_v2_e7054e7e500d
+  checkpoint_path: outputs/idsafe_candidates/sha256/6bcf60fa56b24c7565a64d300609bf3d2952c8e0b5b24ab4c7bb37b653abfb09/best.pt
+  checkpoint_sha256: e7054e7e500d13f93653c4a17e36e04c98834a20adde01e7821478ae5f1970b2
+  input_provenance_sha256: 5e9b7354effb3f3378c24db4693fe67c3ca62236938282434f3e1b2000217427
 evaluation_config: configs/idsafe_checkpoint_evaluation.yaml
 constant_velocity:
   checkpoint_id: constant_velocity
   motion_dt: 0.1
 historical_checkpoints:
-  - checkpoint_id: kitti_v2_20260420
-    sha256: 14592b11729561141a9cf8ea8331eebb6d420a0034497db2e708482f4f9283bd
-    allow_checkpoint_fallback: false
-  - checkpoint_id: target_domain_v1_20260624
-    sha256: b9ba546966f80a4154c6bca9c2c410f69e0f66c015ec8f064e7072b0f76dfddc
-    allow_checkpoint_fallback: false
-  - checkpoint_id: public_v2_bytetrack_20260710
-    sha256: 6ef4b8a5e055b526c3094f00de3fed67c38b8a851b1e666d291ed329a9b9707e
-    allow_checkpoint_fallback: false
+- checkpoint_id: kitti_v2_20260420
+  sha256: 14592b11729561141a9cf8ea8331eebb6d420a0034497db2e708482f4f9283bd
+  allow_checkpoint_fallback: false
+- checkpoint_id: target_domain_v1_20260624
+  sha256: b9ba546966f80a4154c6bca9c2c410f69e0f66c015ec8f064e7072b0f76dfddc
+  allow_checkpoint_fallback: false
+- checkpoint_id: public_v2_bytetrack_20260710
+  sha256: 6ef4b8a5e055b526c3094f00de3fed67c38b8a851b1e666d291ed329a9b9707e
+  allow_checkpoint_fallback: false
 partitions:
   selection:
     usage: val
-    allowed_evidence: [overall, class_slices, scene_slices, matched_retention]
+    allowed_evidence:
+    - overall
+    - class_slices
+    - scene_slices
+    - matched_retention
   final_regression:
     usage: test
     policy: regression_not_sealed_holdout
