@@ -7,7 +7,9 @@ import argparse
 import importlib.util
 import json
 import math
+import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -23,7 +25,32 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--device", type=str, default=None, help="Override train.device.")
     p.add_argument("--output-json", type=Path, default=PROJECT_ROOT / "outputs" / "diagnostics" / "uncertainty_calibration.json")
     p.add_argument("--output-md", type=Path, default=PROJECT_ROOT / "outputs" / "diagnostics" / "uncertainty_calibration.md")
+    p.add_argument("--run-id", type=str, default=None)
+    p.add_argument("--output-root", type=Path, default=None)
     return p.parse_args()
+
+
+def _formal_component(args: argparse.Namespace) -> Path | None:
+    if (args.run_id is None) != (args.output_root is None):
+        raise ValueError("--run-id and --output-root must be provided together")
+    if args.run_id is None:
+        return None
+    if not str(args.run_id).strip() or any(char in str(args.run_id) for char in "/\\:"):
+        raise ValueError("run_id is not portable")
+    component = args.output_root.resolve() / args.run_id / "uncertainty_calibration"
+    component.parent.mkdir(parents=True, exist_ok=True)
+    component.mkdir(exist_ok=False)
+    return component
+
+
+def _git_revision() -> str:
+    result = subprocess.run(
+        ["git", "-C", str(PROJECT_ROOT), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout.strip()
 
 
 def load_config(path: Path) -> Dict[str, Any]:
@@ -144,6 +171,8 @@ def write_markdown(report: Dict[str, Any], path: Path) -> None:
 
 def main() -> None:
     args = parse_args()
+    started = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    component = _formal_component(args)
     cfg = load_config(args.config.resolve())
     cfg.setdefault("train", {})
     if args.device is not None:
@@ -238,10 +267,37 @@ def main() -> None:
         "thresholds": thresholds,
         "recommended": recommend_threshold(thresholds, float(overall["fde"])),
     }
-    args.output_json.resolve().parent.mkdir(parents=True, exist_ok=True)
-    args.output_json.resolve().write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    write_markdown(report, args.output_md.resolve())
-    print(json.dumps({"json": str(args.output_json.resolve()), "markdown": str(args.output_md.resolve()), "recommended": report["recommended"]}, ensure_ascii=False, indent=2))
+    output_json = (
+        component / "uncertainty_calibration.json"
+        if component is not None
+        else args.output_json.resolve()
+    )
+    output_md = (
+        component / "uncertainty_calibration.md"
+        if component is not None
+        else args.output_md.resolve()
+    )
+    output_json.parent.mkdir(parents=True, exist_ok=True)
+    output_json.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_markdown(report, output_md)
+    if component is not None:
+        envelope = {
+            "artifact_kind": "uncertainty_calibration_run_envelope",
+            "command": list(sys.argv),
+            "component": "uncertainty_calibration",
+            "completed_at_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "git_revision": _git_revision(),
+            "output": str(output_json),
+            "run_id": args.run_id,
+            "schema_version": 1,
+            "started_at_utc": started,
+            "status": "pass",
+        }
+        (component / "run_envelope.json").write_text(
+            json.dumps(envelope, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n",
+            encoding="utf-8",
+        )
+    print(json.dumps({"json": str(output_json), "markdown": str(output_md), "recommended": report["recommended"]}, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

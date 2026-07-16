@@ -7,6 +7,7 @@ import argparse
 import json
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -138,11 +139,37 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--config", type=Path, default=PROJECT_ROOT / "configs" / "baseline_comparison.yaml")
     p.add_argument("--device", type=str, default="auto")
     p.add_argument("--dry-run", action="store_true", help="Print planned eval commands without running them.")
+    p.add_argument("--run-id", type=str, default=None)
+    p.add_argument("--output-root", type=Path, default=None)
     return p.parse_args()
+
+
+def _formal_component(args: argparse.Namespace) -> Path | None:
+    if (args.run_id is None) != (args.output_root is None):
+        raise ValueError("--run-id and --output-root must be provided together")
+    if args.run_id is None:
+        return None
+    if not str(args.run_id).strip() or any(char in str(args.run_id) for char in "/\\:"):
+        raise ValueError("run_id is not portable")
+    component = args.output_root.resolve() / args.run_id / "baseline_comparison"
+    component.parent.mkdir(parents=True, exist_ok=True)
+    component.mkdir(exist_ok=False)
+    return component
+
+
+def _git_revision() -> str:
+    result = subprocess.run(
+        ["git", "-C", str(PROJECT_ROOT), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout.strip()
 
 
 def main() -> None:
     args = parse_args()
+    started = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     cfg = load_yaml(args.config.resolve())
     planned: List[Dict[str, Any]] = []
     if args.dry_run:
@@ -157,19 +184,45 @@ def main() -> None:
         print(json.dumps({"dry_run": planned}, ensure_ascii=False, indent=2))
         return
 
+    component = _formal_component(args)
     report = {
         "config": str(args.config.resolve()),
         "device": args.device,
         "runs": [run_one(run, args.device) for run in cfg.get("runs", [])],
     }
     output_cfg = cfg.get("output") or {}
-    json_path = resolve_path(output_cfg.get("json", "outputs/diagnostics/baseline_comparison.json"))
-    md_path = resolve_path(output_cfg.get("markdown", "outputs/diagnostics/baseline_comparison.md"))
+    json_path = (
+        component / "baseline_comparison.json"
+        if component is not None
+        else resolve_path(output_cfg.get("json", "outputs/diagnostics/baseline_comparison.json"))
+    )
+    md_path = (
+        component / "baseline_comparison.md"
+        if component is not None
+        else resolve_path(output_cfg.get("markdown", "outputs/diagnostics/baseline_comparison.md"))
+    )
     assert json_path is not None
     assert md_path is not None
     json_path.parent.mkdir(parents=True, exist_ok=True)
     json_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     write_markdown(report, md_path)
+    if component is not None:
+        envelope = {
+            "artifact_kind": "baseline_comparison_run_envelope",
+            "command": list(sys.argv),
+            "component": "baseline_comparison",
+            "completed_at_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "git_revision": _git_revision(),
+            "output": str(json_path),
+            "run_id": args.run_id,
+            "schema_version": 1,
+            "started_at_utc": started,
+            "status": "pass" if all(item.get("status") == "ok" for item in report["runs"]) else "failed",
+        }
+        (component / "run_envelope.json").write_text(
+            json.dumps(envelope, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n",
+            encoding="utf-8",
+        )
     print(json.dumps({"json": str(json_path), "markdown": str(md_path), "runs": len(report["runs"])}, ensure_ascii=False, indent=2))
 
 

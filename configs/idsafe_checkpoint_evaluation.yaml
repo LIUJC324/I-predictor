@@ -1,0 +1,35 @@
+artifact_kind: idsafe_checkpoint_evaluation_config
+schema_version: 1
+candidate_binding: unresolved
+training_config: configs/target_domain_finetune_public_v2_bytetrack_idsafe_v2.yaml
+candidate_index: outputs/idsafe_candidates/candidate_index.json
+selection_pack_view: outputs/idsafe_pretraining/runs/idsafe_pretrain_20260716T145510Z/pack_comparison/selection_pack_view.json
+comparison_control_record: outputs/idsafe_pretraining/runs/idsafe_pretrain_20260716T145510Z/pack_comparison/control_record.json
+data_manifest: datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/manifest.json
+split_manifest: datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/splits/motion_samples_split_manifest.json
+checkpoints:
+  - checkpoint_id: kitti_v2_20260420
+    path: outputs/train_runs/run_20260420_234823/best.pt
+    sha256: 14592b11729561141a9cf8ea8331eebb6d420a0034497db2e708482f4f9283bd
+    allow_checkpoint_fallback: false
+  - checkpoint_id: target_domain_v1_20260624
+    path: outputs/train_runs/run_20260624_010107/best.pt
+    sha256: b9ba546966f80a4154c6bca9c2c410f69e0f66c015ec8f064e7072b0f76dfddc
+    allow_checkpoint_fallback: false
+  - checkpoint_id: public_v2_bytetrack_20260710
+    path: outputs/train_runs/run_20260710_201437/best.pt
+    sha256: 6ef4b8a5e055b526c3094f00de3fed67c38b8a851b1e666d291ed329a9b9707e
+    allow_checkpoint_fallback: false
+partitions:
+  selection:
+    usage: val
+    allowed_evidence: [overall, class_slices, scene_slices, matched_retention]
+  final_regression:
+    usage: test
+    policy: regression_not_sealed_holdout
+    requires_frozen_selection: true
+scene_slices: [night, low_light, crowded, mixed_traffic]
+class_slices: [car, person]
+matched_retention:
+  target: 0.80
+  tolerance: 0.01

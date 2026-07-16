@@ -1,0 +1,25 @@
+artifact_kind: idsafe_baseline_comparison_config
+schema_version: 1
+candidate_binding: unresolved
+evaluation_config: configs/idsafe_checkpoint_evaluation.yaml
+constant_velocity:
+  checkpoint_id: constant_velocity
+  motion_dt: 0.1
+historical_checkpoints:
+  - checkpoint_id: kitti_v2_20260420
+    sha256: 14592b11729561141a9cf8ea8331eebb6d420a0034497db2e708482f4f9283bd
+    allow_checkpoint_fallback: false
+  - checkpoint_id: target_domain_v1_20260624
+    sha256: b9ba546966f80a4154c6bca9c2c410f69e0f66c015ec8f064e7072b0f76dfddc
+    allow_checkpoint_fallback: false
+  - checkpoint_id: public_v2_bytetrack_20260710
+    sha256: 6ef4b8a5e055b526c3094f00de3fed67c38b8a851b1e666d291ed329a9b9707e
+    allow_checkpoint_fallback: false
+partitions:
+  selection:
+    usage: val
+    allowed_evidence: [overall, class_slices, scene_slices, matched_retention]
+  final_regression:
+    usage: test
+    policy: regression_not_sealed_holdout
+    requires_frozen_selection: true
