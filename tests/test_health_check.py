@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 from argparse import Namespace
 from contextlib import ExitStack
 import json
@@ -21,6 +22,55 @@ def load_health_check_module():
 
 
 class HealthCheckTest(unittest.TestCase):
+    def test_formal_smoke_command_and_report_are_bound_to_health_run(self) -> None:
+        health_check = load_health_check_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            output_root = Path(tmp) / "runs"
+            report = output_root / "release-001/smoke/smoke_test_summary.json"
+            report.parent.mkdir(parents=True)
+            artifact = report.parent / "frames.jsonl"
+            artifact.write_text("{}\n", encoding="utf-8")
+            report.write_text(
+                json.dumps(
+                    {
+                        "status": "pass",
+                        "run_id": "release-001",
+                        "artifacts": {"frames": str(artifact)},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with patch.object(
+                health_check,
+                "run_subprocess",
+                return_value={"name": "smoke_test_pipeline", "status": "ok", "returncode": 0},
+            ) as run:
+                result = health_check.formal_smoke_test_check(
+                    run_id="release-001", output_root=output_root
+                )
+            command = run.call_args.args[1]
+            self.assertIn("--run-id", command)
+            self.assertIn("release-001", command)
+            self.assertIn("--no-publish-latest", command)
+            self.assertEqual(result["status"], "ok")
+            self.assertEqual(result["report_sha256"], hashlib.sha256(report.read_bytes()).hexdigest())
+
+            escaped = Path(tmp) / "escaped.jsonl"
+            escaped.write_text("{}\n", encoding="utf-8")
+            payload = json.loads(report.read_text(encoding="utf-8"))
+            payload["artifacts"]["frames"] = str(escaped)
+            report.write_text(json.dumps(payload), encoding="utf-8")
+            with patch.object(
+                health_check,
+                "run_subprocess",
+                return_value={"name": "smoke_test_pipeline", "status": "ok", "returncode": 0},
+            ):
+                result = health_check.formal_smoke_test_check(
+                    run_id="release-001", output_root=output_root
+                )
+            self.assertEqual(result["status"], "failed")
+            self.assertIn("outside_run_root", result["json_report_failures"])
+
     def test_formal_output_is_scoped_to_one_run(self) -> None:
         health_check = load_health_check_module()
         output = health_check.resolve_output_path(

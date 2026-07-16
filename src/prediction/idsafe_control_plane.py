@@ -1217,6 +1217,66 @@ class _CandidateSourceSnapshot:
     signature: tuple[_BoundEntry, ...]
 
 
+_TEST_RESERVATION_SECRET = object()
+
+
+class TestAccessReservation:
+    """Parent-only live capability retaining the per-test-split process lock."""
+
+    __slots__ = (
+        "_active",
+        "_lock_context",
+        "_owner",
+        "_reserved_raw",
+        "_target",
+        "reservation_nonce",
+        "run_id",
+        "selection_decision_sha256",
+        "test_split_sha256",
+    )
+
+    def __init__(
+        self,
+        *,
+        _secret: object,
+        owner: "IdsafeControlPlane",
+        lock_context: Any,
+        target: Path,
+        reserved_raw: bytes,
+        test_split_sha256: str,
+        run_id: str,
+        selection_decision_sha256: str,
+        reservation_nonce: str,
+    ) -> None:
+        if _secret is not _TEST_RESERVATION_SECRET:
+            raise TypeError("TestAccessReservation cannot be constructed by callers")
+        self._active = True
+        self._lock_context = lock_context
+        self._owner = owner
+        self._reserved_raw = reserved_raw
+        self._target = target
+        self.test_split_sha256 = test_split_sha256
+        self.run_id = run_id
+        self.selection_decision_sha256 = selection_decision_sha256
+        self.reservation_nonce = reservation_nonce
+
+    @property
+    def active(self) -> bool:
+        return self._active
+
+    def _release(self) -> None:
+        if not self._active:
+            return
+        self._active = False
+        self._lock_context.__exit__(None, None, None)
+
+    def __del__(self) -> None:  # pragma: no cover - crash/abandonment safety net.
+        try:
+            self._release()
+        except Exception:
+            pass
+
+
 class IdsafeControlPlane:
     """Fixed-target publisher for idsafe evidence control records."""
 
@@ -1243,6 +1303,103 @@ class IdsafeControlPlane:
 
     def resolve_candidate_index(self) -> Path:
         return self.project_root / "outputs" / "idsafe_candidates" / "candidate_index.json"
+
+    def resolve_test_access_ledger(self, test_split_sha256: str) -> Path:
+        digest = _sha256(test_split_sha256, label="test split SHA-256")
+        return (
+            self.project_root
+            / "outputs"
+            / "idsafe_test_evaluation_access"
+            / f"{digest}.json"
+        )
+
+    def reserve_test_access(
+        self,
+        test_split_sha256: str,
+        run_id: str,
+        selection_decision_sha256: str,
+    ) -> TestAccessReservation:
+        digest = _sha256(test_split_sha256, label="test split SHA-256")
+        normalized_run_id = _portable_component(run_id, label="test access run_id")
+        decision_digest = _sha256(
+            selection_decision_sha256, label="selection decision SHA-256"
+        )
+        target = self.resolve_test_access_ledger(digest)
+        self._ensure_publication_parent(target.parent)
+        lock_path = target.parent / ".locks" / f"{digest}.lock"
+        self._ensure_publication_parent(lock_path.parent)
+        lock_context = _per_key_lock(lock_path)
+        lock_context.__enter__()
+        try:
+            if os.path.lexists(target):
+                raise FileExistsError(
+                    f"test_already_accessed: immutable ledger already exists for {digest}"
+                )
+            nonce = uuid.uuid4().hex
+            payload = {
+                "artifact_kind": "idsafe_test_access_ledger",
+                "reservation_nonce": nonce,
+                "run_id": normalized_run_id,
+                "schema_version": 1,
+                "selection_decision_sha256": decision_digest,
+                "status": "reserved",
+                "test_split_sha256": digest,
+            }
+            raw = _canonical_json_bytes(payload)
+            _exclusive_create_file(target, raw, label="test access reservation")
+            return TestAccessReservation(
+                _secret=_TEST_RESERVATION_SECRET,
+                owner=self,
+                lock_context=lock_context,
+                target=target,
+                reserved_raw=raw,
+                test_split_sha256=digest,
+                run_id=normalized_run_id,
+                selection_decision_sha256=decision_digest,
+                reservation_nonce=nonce,
+            )
+        except Exception:
+            lock_context.__exit__(None, None, None)
+            raise
+
+    def finalize_test_access(
+        self,
+        reservation: TestAccessReservation,
+        terminal_payload: Mapping[str, Any],
+    ) -> Path:
+        if (
+            not isinstance(reservation, TestAccessReservation)
+            or reservation._owner is not self
+            or not reservation.active
+        ):
+            raise ValueError("test access reservation is not a live matching capability")
+        try:
+            terminal = _validate_test_terminal_payload(terminal_payload)
+            expected_identity = {
+                "reservation_nonce": reservation.reservation_nonce,
+                "run_id": reservation.run_id,
+                "selection_decision_sha256": reservation.selection_decision_sha256,
+                "test_split_sha256": reservation.test_split_sha256,
+            }
+            for key, expected in expected_identity.items():
+                if terminal[key] != expected:
+                    raise ValueError(f"test access terminal {key} mismatch")
+            current = _SnapshotCollector().read(
+                reservation._target,
+                label="test access reserved ledger",
+                metadata=True,
+            )
+            if current != reservation._reserved_raw:
+                raise RuntimeError("test access reserved bytes drifted before finalization")
+            raw = _canonical_json_bytes(terminal)
+            _atomic_replace_file(
+                reservation._target,
+                raw,
+                label="test access terminal ledger",
+            )
+            return reservation._target
+        finally:
+            reservation._release()
 
     def publish_candidate(self, source: Path | str) -> Path:
         """Authenticate one run-local candidate and publish only fixed targets."""
@@ -2007,6 +2164,91 @@ def _per_key_lock(path: Path) -> Iterator[None]:
         fp.close()
 
 
+def _validate_test_terminal_payload(value: object) -> dict[str, Any]:
+    terminal = _exact_dict(
+        value,
+        {
+            "artifact_kind",
+            "final_test_data_audit_sha256",
+            "final_test_regression_report_sha256",
+            "reservation_nonce",
+            "run_id",
+            "schema_version",
+            "selection_decision_sha256",
+            "status",
+            "test_split_sha256",
+        },
+        label="test access terminal",
+    )
+    if (
+        terminal["artifact_kind"] != "idsafe_test_access_ledger"
+        or _exact_int(terminal["schema_version"], label="test terminal schema_version")
+        != 1
+        or terminal["status"] not in {"consumed_pass", "consumed_failed"}
+    ):
+        raise ValueError("test access terminal header mismatch")
+    _sha256(terminal["test_split_sha256"], label="test terminal split SHA-256")
+    _sha256(
+        terminal["selection_decision_sha256"],
+        label="test terminal decision SHA-256",
+    )
+    _portable_component(terminal["run_id"], label="test terminal run_id")
+    nonce = terminal["reservation_nonce"]
+    if type(nonce) is not str or re.fullmatch(r"[0-9a-f]{32}", nonce) is None:
+        raise ValueError("test terminal reservation_nonce mismatch")
+    report_keys = (
+        "final_test_data_audit_sha256",
+        "final_test_regression_report_sha256",
+    )
+    if terminal["status"] == "consumed_pass":
+        for key in report_keys:
+            _sha256(terminal[key], label=f"test terminal {key}")
+    else:
+        for key in report_keys:
+            if terminal[key] is not None:
+                _sha256(terminal[key], label=f"test terminal {key}")
+    return terminal
+
+
+def _exclusive_create_file(target: Path, raw: bytes, *, label: str) -> None:
+    _plain_dir_ancestry(target.parent, label=f"{label} parent")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(target, flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fp:
+            fd = -1
+            fp.write(raw)
+            fp.flush()
+            os.fsync(fp.fileno())
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    published = _SnapshotCollector().read(target, label=label, metadata=True)
+    if published != raw:
+        raise RuntimeError(f"{label} bytes mismatch after exclusive create")
+
+
+def _atomic_replace_file(target: Path, raw: bytes, *, label: str) -> None:
+    _plain_dir_ancestry(target.parent, label=f"{label} parent")
+    temporary = target.parent / f".{target.name}.tmp-{uuid.uuid4().hex}"
+    try:
+        _exclusive_create_file(temporary, raw, label=f"{label} temporary")
+        os.replace(temporary, target)
+        published = _SnapshotCollector().read(target, label=label, metadata=True)
+        if published != raw:
+            raise RuntimeError(f"{label} bytes mismatch after atomic replace")
+    finally:
+        if os.path.lexists(temporary):
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+
+
 def _publish_immutable_file(target: Path, raw: bytes) -> None:
     if os.path.lexists(target):
         existing = _SnapshotCollector().read(target, label="existing comparison index", metadata=True)
@@ -2126,6 +2368,7 @@ def publish_candidate(
 
 __all__ = [
     "IdsafeControlPlane",
+    "TestAccessReservation",
     "candidate_bundle_target",
     "publish_candidate",
     "publish_pack_comparison_index",

@@ -48,6 +48,85 @@ def resolve_output_paths(
     )
 
 
+def build_same_run_acceptance_report(run_root: Path, *, run_id: str) -> Dict[str, Any]:
+    from scripts import run_release_evidence as release
+
+    run_root = run_root.resolve()
+    evidence_path = run_root / "evidence_manifest.json"
+    evidence = release._strict_json(evidence_path)
+    failures: List[str] = []
+    if (
+        evidence.get("artifact_kind") != "idsafe_release_evidence_manifest"
+        or evidence.get("run_id") != run_id
+        or evidence.get("status") != "pass"
+    ):
+        failures.append("evidence_manifest_header")
+    records = evidence.get("artifacts")
+    if type(records) is not dict or set(records) != set(release.AUTHORITY_ARTIFACT_PATHS):
+        failures.append("evidence_manifest_artifacts")
+        records = {}
+    checks: List[Dict[str, Any]] = []
+    same_run_required = {
+        "checkpoint_registry_audit",
+        "final_test_data_audit",
+        "final_test_regression",
+        "serving_regression",
+        "stream_stability",
+        "multistream_stability",
+        "smoke",
+        "health",
+    }
+    for name, expected_logical in release.AUTHORITY_ARTIFACT_PATHS.items():
+        record = records.get(name)
+        status = "pass"
+        detail = "verified"
+        if type(record) is not dict or set(record) != {"logical_path", "sha256", "size_bytes"}:
+            status, detail = "fail", "record_shape"
+        elif record.get("logical_path") != expected_logical:
+            status, detail = "fail", "logical_path"
+        else:
+            path = (run_root / expected_logical).resolve()
+            try:
+                path.relative_to(run_root)
+            except ValueError:
+                status, detail = "fail", "outside_run_root"
+            if status == "pass" and (
+                not path.is_file()
+                or _sha256(path) != record.get("sha256")
+                or path.stat().st_size != record.get("size_bytes")
+            ):
+                status, detail = "fail", "hash_or_size"
+            if status == "pass":
+                try:
+                    payload = release._strict_json(path)
+                except Exception as exc:
+                    status, detail = "fail", f"invalid_json:{exc}"
+                    payload = {}
+                if name in same_run_required and payload.get("run_id") != run_id:
+                    status, detail = "fail", "mixed_run_id"
+                if name == "selection_decision":
+                    if payload.get("state") != "candidate_selected":
+                        status, detail = "fail", "candidate_not_selected"
+                elif name not in {
+                    "pack_comparison",
+                    "selection_pack_view",
+                    "selection_evaluation",
+                } and payload.get("status") not in {"pass", "ok"}:
+                    status, detail = "fail", f"status={payload.get('status')}"
+        checks.append({"name": name, "status": status, "detail": detail})
+        if status != "pass":
+            failures.append(f"{name}:{detail}")
+    return {
+        "artifact_kind": "idsafe_same_run_acceptance_report",
+        "checks": checks,
+        "evidence_manifest_sha256": _sha256(evidence_path) if evidence_path.is_file() else None,
+        "failures": failures,
+        "run_id": run_id,
+        "schema_version": 1,
+        "status": "pass" if not failures else "needs_attention",
+    }
+
+
 def _load_json(path: Path) -> Dict[str, Any] | None:
     if not path.is_file():
         return None
@@ -1048,7 +1127,13 @@ def main() -> None:
         output_json=args.output_json,
         output_md=args.output_md,
     )
-    report = build_acceptance_report(PROJECT_ROOT)
+    if args.run_id:
+        report = build_same_run_acceptance_report(
+            args.output_root.resolve() / args.run_id,
+            run_id=args.run_id,
+        )
+    else:
+        report = build_acceptance_report(PROJECT_ROOT)
     output_json.parent.mkdir(parents=True, exist_ok=True)
     output_json.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     output_md.parent.mkdir(parents=True, exist_ok=True)
@@ -1064,6 +1149,8 @@ def main() -> None:
             indent=2,
         )
     )
+    if args.run_id and report["status"] != "pass":
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import compileall
+import hashlib
 import json
 import re
 import subprocess
@@ -32,6 +33,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--output-json", type=Path, default=None)
     p.add_argument("--run-id", type=str, default=None)
     p.add_argument("--output-root", type=Path, default=None)
+    p.add_argument("--no-publish-latest", action="store_true")
+    p.add_argument("--expected-git-revision", type=str, default=None)
+    p.add_argument("--require-clean-source", action="store_true")
     return p.parse_args()
 
 
@@ -64,6 +68,142 @@ def run_subprocess(name: str, cmd: List[str]) -> Dict[str, Any]:
         "stdout_tail": proc.stdout[-4000:],
         "stderr_tail": proc.stderr[-4000:],
     }
+
+
+def capture_source_state() -> Dict[str, Any]:
+    revision = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=str(PROJECT_ROOT),
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    porcelain = subprocess.run(
+        ["git", "status", "--porcelain=v1", "--untracked-files=all"],
+        cwd=str(PROJECT_ROOT),
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    dirty_paths = sorted(line for line in porcelain if line)
+    canonical = (json.dumps(dirty_paths, ensure_ascii=False, separators=(",", ":")) + "\n").encode(
+        "utf-8"
+    )
+    return {
+        "git_revision": revision,
+        "git_dirty": bool(dirty_paths),
+        "git_dirty_paths": dirty_paths,
+        "git_dirty_content_sha256": hashlib.sha256(canonical).hexdigest(),
+    }
+
+
+def formal_smoke_test_check(*, run_id: str, output_root: Path) -> Dict[str, Any]:
+    run_root = output_root.resolve() / run_id
+    component = run_root / "smoke"
+    report_path = component / "smoke_test_summary.json"
+    result = run_subprocess(
+        "smoke_test_pipeline",
+        [
+            sys.executable,
+            str(PROJECT_ROOT / "scripts" / "smoke_test_pipeline.py"),
+            "--run-id",
+            run_id,
+            "--output-root",
+            str(output_root.resolve()),
+            "--no-publish-latest",
+        ],
+    )
+    checked = dict(result)
+    checked["json_report"] = str(report_path)
+    if checked.get("status") == "failed":
+        return checked
+    if not report_path.is_file():
+        checked["status"] = "failed"
+        checked["json_report_failures"] = ["missing_report"]
+        return checked
+    try:
+        payload = json.loads(report_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        checked["status"] = "failed"
+        checked["json_report_failures"] = [f"unreadable_report:{exc}"]
+        return checked
+    failures: List[str] = []
+    if payload.get("status") != "pass":
+        failures.append("top_level_status")
+    if payload.get("run_id") != run_id:
+        failures.append("mixed_run_id")
+    for raw_path in dict(payload.get("artifacts") or {}).values():
+        try:
+            Path(str(raw_path)).resolve().relative_to(component.resolve())
+        except ValueError:
+            failures.append("outside_run_root")
+            break
+    if failures:
+        checked["status"] = "failed"
+        checked["json_report_failures"] = failures
+        return checked
+    checked["report_sha256"] = hashlib.sha256(report_path.read_bytes()).hexdigest()
+    return checked
+
+
+def consume_formal_full_reports(*, run_id: str, output_root: Path) -> List[Dict[str, Any]]:
+    run_root = output_root.resolve() / run_id
+    required = {
+        "checkpoint_registry": "checkpoint_registry/checkpoint_registry_audit.json",
+        "selection_evaluation": "idsafe_evaluation/selection_evaluation_manifest.json",
+        "selection_decision": "selection/selection_decision.json",
+        "final_test_data_audit": "final_test/final_test_data_audit.json",
+        "final_test_regression": "final_test/final_test_regression_report.json",
+        "serving_regression": "serving_regression/serving_regression_report.json",
+        "stream_stability": "stream_stability/stream_stability_report.json",
+        "multistream_stability": "multistream_stability/multistream_stability_report.json",
+    }
+    results: List[Dict[str, Any]] = []
+    for name, logical in required.items():
+        path = (run_root / logical).resolve()
+        try:
+            path.relative_to(run_root)
+        except ValueError:
+            results.append({"name": name, "status": "failed", "failure": "outside_run_root"})
+            continue
+        if not path.is_file():
+            results.append({"name": name, "status": "failed", "failure": "missing_report"})
+            continue
+        try:
+            payload = json.loads(
+                path.read_text(encoding="utf-8"),
+                parse_constant=lambda value: (_ for _ in ()).throw(
+                    ValueError(f"non-finite JSON value: {value}")
+                ),
+            )
+        except Exception as exc:
+            results.append({"name": name, "status": "failed", "failure": f"invalid_json:{exc}"})
+            continue
+        if type(payload) is not dict:
+            results.append({"name": name, "status": "failed", "failure": "invalid_json_root"})
+            continue
+        failure = None
+        if name == "selection_decision":
+            if payload.get("state") != "candidate_selected":
+                failure = "candidate_not_selected"
+        elif name == "selection_evaluation":
+            policy = dict(payload.get("test_policy") or {})
+            if policy.get("rows_decoded") is not False or policy.get("usage") != "val":
+                failure = "selection_evaluation_not_val_only"
+        elif payload.get("status") not in {"pass", "ok"}:
+            failure = f"status={payload.get('status')}"
+        if name not in {"selection_evaluation", "selection_decision"} and payload.get("run_id") != run_id:
+            failure = "mixed_run_id"
+        results.append(
+            {
+                "name": name,
+                "status": "failed" if failure else "ok",
+                "failure": failure,
+                "json_report": str(path),
+                "report_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            }
+        )
+    return results
 
 
 def _json_report_failures(payload: Dict[str, Any]) -> List[str]:
@@ -280,17 +420,38 @@ def multistream_stability_check(device: str) -> Dict[str, Any]:
 
 def main() -> None:
     args = parse_args()
+    run_id = getattr(args, "run_id", None)
+    output_root = getattr(args, "output_root", None)
     output_json = resolve_output_path(
-        run_id=getattr(args, "run_id", None),
-        output_root=getattr(args, "output_root", None),
+        run_id=run_id,
+        output_root=output_root,
         output_json=args.output_json,
     )
+    formal = bool(run_id)
+    if formal and not getattr(args, "no_publish_latest", False):
+        raise ValueError("formal health requires --no-publish-latest")
+    if formal and output_json.parent.exists():
+        raise FileExistsError(f"health component already exists: {output_json.parent}")
+    source_state = capture_source_state() if formal else None
+    expected_revision = getattr(args, "expected_git_revision", None)
+    if (expected_revision or getattr(args, "require_clean_source", False)) and not formal:
+        raise ValueError("source authority flags require paired formal run arguments")
+    if expected_revision and source_state["git_revision"] != expected_revision:
+        raise RuntimeError("health source revision does not match --expected-git-revision")
+    if getattr(args, "require_clean_source", False) and source_state["git_dirty"]:
+        raise RuntimeError("health requires a clean source tree")
     checks: List[Dict[str, Any]] = []
     checks.append(compile_python())
     checks.append(unit_test_check())
-    checks.append(run_subprocess("smoke_test_pipeline", [sys.executable, str(PROJECT_ROOT / "scripts" / "smoke_test_pipeline.py")]))
+    if formal:
+        checks.append(formal_smoke_test_check(run_id=run_id, output_root=output_root))
+    else:
+        checks.append(run_subprocess("smoke_test_pipeline", [sys.executable, str(PROJECT_ROOT / "scripts" / "smoke_test_pipeline.py")]))
 
-    if args.profile == "full":
+    if args.profile == "full" and formal:
+        checks.extend(consume_formal_full_reports(run_id=run_id, output_root=output_root))
+
+    if args.profile == "full" and not formal:
         registry_available, registry_missing = checkpoint_registry_assets_available()
         if registry_available:
             registry_report = (
@@ -433,6 +594,8 @@ def main() -> None:
 
     failed = [item for item in checks if item.get("status") == "failed"]
     report = {
+        "run_id": run_id,
+        "source": source_state,
         "profile": args.profile,
         "status": "failed" if failed else "ok",
         "checks": checks,

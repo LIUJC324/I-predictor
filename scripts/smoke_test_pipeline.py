@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -10,6 +12,34 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from scripts.build_motion_prediction_dataset import build_samples, group_by_session, load_frames, save_samples
 from scripts.convert_rgbt_results_to_motion_jsonl import convert_payloads, save_frames
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--run-id", type=str, default=None)
+    parser.add_argument("--output-root", type=Path, default=None)
+    parser.add_argument("--no-publish-latest", action="store_true")
+    return parser.parse_args()
+
+
+def resolve_output_dir(
+    *,
+    run_id: str | None,
+    output_root: Path | None,
+    no_publish_latest: bool,
+    legacy_output_dir: Path | None = None,
+) -> Path:
+    if bool(run_id) != bool(output_root):
+        raise ValueError("--run-id and --output-root must be paired")
+    if run_id:
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", run_id) is None:
+            raise ValueError("run_id must be one portable path component")
+        if not no_publish_latest:
+            raise ValueError("formal smoke requires --no-publish-latest")
+        return (output_root.resolve() / run_id / "smoke")
+    if no_publish_latest:
+        raise ValueError("--no-publish-latest requires paired formal run arguments")
+    return (legacy_output_dir or PROJECT_ROOT / "outputs" / "smoke_tests").resolve()
 
 
 def make_latest_result_payloads() -> list[dict]:
@@ -118,9 +148,9 @@ def try_model_forward(samples_path: Path) -> dict:
     }
 
 
-def main() -> None:
-    output_dir = PROJECT_ROOT / "outputs" / "smoke_tests"
-    output_dir.mkdir(parents=True, exist_ok=True)
+def run_smoke(output_dir: Path, *, run_id: str | None = None) -> dict:
+    output_dir = output_dir.resolve()
+    output_dir.mkdir(parents=True, exist_ok=run_id is None)
 
     latest_frames = convert_payloads(
         make_latest_result_payloads(),
@@ -132,7 +162,7 @@ def main() -> None:
         point_box_size=8.0,
         name_to_id={},
     )
-    latest_frames_path = output_dir / "latest_frames.jsonl"
+    latest_frames_path = output_dir / ("frames.jsonl" if run_id else "latest_frames.jsonl")
     save_frames(latest_frames_path, latest_frames)
 
     callback_frames = convert_payloads(
@@ -177,6 +207,8 @@ def main() -> None:
     save_samples(samples_path, samples)
 
     summary = {
+        "status": "pass",
+        "run_id": run_id,
         "latest_result_frames": len(latest_frames),
         "callback_frames": len(callback_frames),
         "motion_samples": len(samples),
@@ -192,7 +224,18 @@ def main() -> None:
     }
     summary_path = output_dir / "smoke_test_summary.json"
     summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(json.dumps({"summary_path": str(summary_path), **summary}, ensure_ascii=False, indent=2))
+    return {"summary_path": str(summary_path), **summary}
+
+
+def main() -> None:
+    args = parse_args()
+    output_dir = resolve_output_dir(
+        run_id=args.run_id,
+        output_root=args.output_root,
+        no_publish_latest=args.no_publish_latest,
+    )
+    summary = run_smoke(output_dir, run_id=args.run_id)
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

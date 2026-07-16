@@ -123,6 +123,74 @@ def _materialize_candidate(
 
 
 class IdsafeControlPlaneInterfaceTests(unittest.TestCase):
+    def test_test_access_ledger_resolver_is_fixed_and_digest_keyed(self) -> None:
+        from src.prediction.idsafe_control_plane import IdsafeControlPlane
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plane = IdsafeControlPlane(project_root=root)
+            digest = "a" * 64
+            self.assertEqual(
+                plane.resolve_test_access_ledger(digest),
+                root / "outputs" / "idsafe_test_evaluation_access" / f"{digest}.json",
+            )
+            for invalid in ("A" * 64, "a" * 63, "../" + "a" * 64, True):
+                with self.subTest(invalid=invalid):
+                    with self.assertRaises((TypeError, ValueError)):
+                        plane.resolve_test_access_ledger(invalid)  # type: ignore[arg-type]
+
+    def test_test_access_is_non_idempotent_and_terminal_state_is_permanent(self) -> None:
+        from src.prediction.idsafe_control_plane import IdsafeControlPlane
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plane = IdsafeControlPlane(project_root=root)
+            split_sha = "a" * 64
+            decision_sha = "b" * 64
+            reservation = plane.reserve_test_access(split_sha, "release-001", decision_sha)
+            ledger = plane.resolve_test_access_ledger(split_sha)
+            reserved = json.loads(ledger.read_text(encoding="utf-8"))
+            self.assertEqual(reserved["status"], "reserved")
+            self.assertEqual(reserved["reservation_nonce"], reservation.reservation_nonce)
+            terminal = {
+                **reserved,
+                "status": "consumed_pass",
+                "final_test_data_audit_sha256": "c" * 64,
+                "final_test_regression_report_sha256": "d" * 64,
+            }
+            plane.finalize_test_access(reservation, terminal)
+            self.assertEqual(
+                json.loads(ledger.read_text(encoding="utf-8"))["status"],
+                "consumed_pass",
+            )
+            with self.assertRaisesRegex(FileExistsError, "test_already_accessed"):
+                plane.reserve_test_access(split_sha, "release-001", decision_sha)
+            with self.assertRaisesRegex(ValueError, "live|finalized"):
+                plane.finalize_test_access(reservation, terminal)
+
+    def test_test_access_tampering_fails_closed_and_leaves_reserved_ledger(self) -> None:
+        from src.prediction.idsafe_control_plane import IdsafeControlPlane
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plane = IdsafeControlPlane(project_root=root)
+            split_sha = "a" * 64
+            decision_sha = "b" * 64
+            reservation = plane.reserve_test_access(split_sha, "release-002", decision_sha)
+            ledger = plane.resolve_test_access_ledger(split_sha)
+            reserved = json.loads(ledger.read_text(encoding="utf-8"))
+            ledger.write_bytes(_canonical_bytes({**reserved, "run_id": "forged"}))
+            terminal = {
+                **reserved,
+                "status": "consumed_failed",
+                "final_test_data_audit_sha256": None,
+                "final_test_regression_report_sha256": None,
+            }
+            with self.assertRaisesRegex(RuntimeError, "reserved bytes|drift"):
+                plane.finalize_test_access(reservation, terminal)
+            with self.assertRaisesRegex(FileExistsError, "test_already_accessed"):
+                plane.reserve_test_access(split_sha, "release-002", decision_sha)
+
     def test_relaxed_legacy_rows_still_reject_duplicate_and_nonfinite_json(self) -> None:
         import src.prediction.idsafe_control_plane as control_plane
 

@@ -1288,6 +1288,8 @@ def main() -> None:
         device_override=args.device,
         cycles_override=args.cycles,
     )
+    if args.run_id:
+        report["run_id"] = args.run_id
     config = _load_yaml(args.config.resolve())
     multistream = dict(config.get("multistream") or {})
     output_dir = _resolve(

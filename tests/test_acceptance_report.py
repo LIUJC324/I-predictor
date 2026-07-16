@@ -154,6 +154,56 @@ def write_multistream_report(root: Path, payload: object) -> Path:
 
 
 class AcceptanceReportTest(unittest.TestCase):
+    def test_same_run_acceptance_rejects_mixed_or_missing_evidence(self) -> None:
+        from scripts import run_release_evidence as release
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_root = Path(tmp) / "runs/release-001"
+            records = {}
+            for name, logical in release.AUTHORITY_ARTIFACT_PATHS.items():
+                path = run_root / logical
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if name == "selection_decision":
+                    payload = {"state": "candidate_selected"}
+                elif name in {"pack_comparison", "selection_pack_view", "selection_evaluation"}:
+                    payload = {"artifact_kind": name}
+                else:
+                    payload = {"run_id": "release-001", "status": "pass"}
+                raw = release.canonical_json_bytes(payload)
+                path.write_bytes(raw)
+                records[name] = {
+                    "logical_path": logical,
+                    "sha256": hashlib.sha256(raw).hexdigest(),
+                    "size_bytes": len(raw),
+                }
+            (run_root / "evidence_manifest.json").write_bytes(
+                release.canonical_json_bytes(
+                    {
+                        "artifact_kind": "idsafe_release_evidence_manifest",
+                        "artifacts": records,
+                        "run_id": "release-001",
+                        "schema_version": 1,
+                        "source": {},
+                        "status": "pass",
+                    }
+                )
+            )
+            module = load_acceptance_module()
+            report = module.build_same_run_acceptance_report(
+                run_root, run_id="release-001"
+            )
+            self.assertEqual(report["status"], "pass")
+
+            health = run_root / release.AUTHORITY_ARTIFACT_PATHS["health"]
+            health.write_bytes(
+                release.canonical_json_bytes({"run_id": "other-run", "status": "ok"})
+            )
+            report = module.build_same_run_acceptance_report(
+                run_root, run_id="release-001"
+            )
+            self.assertEqual(report["status"], "needs_attention")
+            self.assertTrue(any("health" in item for item in report["failures"]))
+
     def test_formal_outputs_are_scoped_to_one_run(self) -> None:
         module = load_acceptance_module()
         output_root = Path("formal-root")

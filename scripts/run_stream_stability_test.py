@@ -340,6 +340,8 @@ def main() -> None:
         device_override=args.device,
         cycles_override=args.cycles,
     )
+    if args.run_id:
+        report["run_id"] = args.run_id
     config = _load_yaml(args.config.resolve())
     stability = dict(config.get("stability") or {})
     output_dir = _resolve(stability.get("output_dir", "outputs/diagnostics/stream_stability"))

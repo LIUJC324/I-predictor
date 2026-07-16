@@ -136,6 +136,8 @@ def main() -> None:
         project_root=PROJECT_ROOT,
     )
     report = audit_registry(registry)
+    if args.run_id:
+        report["run_id"] = args.run_id
     output_json.parent.mkdir(parents=True, exist_ok=True)
     output_json.write_text(
         json.dumps(report, ensure_ascii=False, indent=2),

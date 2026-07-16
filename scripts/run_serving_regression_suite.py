@@ -494,6 +494,8 @@ def main() -> None:
         device_override=args.device,
         output_dir_override=(output_json.parent / "scenarios") if args.run_id else None,
     )
+    if args.run_id:
+        report["run_id"] = args.run_id
     output_json.parent.mkdir(parents=True, exist_ok=True)
     output_json.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     output_md.write_text(_render_markdown(report), encoding="utf-8")
