@@ -426,15 +426,29 @@ def _snapshot_file(path: Path, *, label: str, load: bool, max_bytes: int) -> _Sn
     return _Snapshot(binding=binding, raw=None if chunks is None else b"".join(chunks))
 
 
-def _parse_canonical_json(raw: bytes, *, label: str) -> object:
+def _parse_strict_json(raw: bytes, *, label: str) -> object:
+    def unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"{label} contains duplicate JSON key: {key}")
+            result[key] = value
+        return result
+
     try:
         payload = json.loads(
             raw.decode("utf-8"),
+            object_pairs_hook=unique_pairs,
             parse_constant=lambda token: (_ for _ in ()).throw(ValueError(token)),
         )
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         raise ValueError(f"{label} is not strict canonical JSON: {exc}") from exc
     _reject_nonfinite(payload, label=label)
+    return payload
+
+
+def _parse_canonical_json(raw: bytes, *, label: str) -> object:
+    payload = _parse_strict_json(raw, label=label)
     if _canonical_json_bytes(payload) != raw:
         raise ValueError(f"{label} is not canonical JSON bytes")
     return payload
@@ -1102,7 +1116,7 @@ def _parse_jsonl_statistics(raw: bytes, *, usage: str, label: str) -> dict[str, 
             raise ValueError(f"{label} contains an empty JSONL row")
         if not raw_line.endswith(b"\n"):
             raise ValueError(f"{label} row {line_number} lacks LF")
-        payload = _parse_canonical_json(raw_line, label=f"{label} row {line_number}")
+        payload = _parse_strict_json(raw_line, label=f"{label} row {line_number}")
         if type(payload) is not dict:
             raise ValueError(f"{label} row {line_number} must be an object")
         sid = _portable_component(payload.get("session_id"), label=f"{label} row session_id")

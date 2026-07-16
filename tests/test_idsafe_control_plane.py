@@ -54,6 +54,18 @@ def _materialize_comparison(root: Path, run_id: str = "publisher_fixture") -> tu
 
 
 class IdsafeControlPlaneInterfaceTests(unittest.TestCase):
+    def test_relaxed_legacy_rows_still_reject_duplicate_and_nonfinite_json(self) -> None:
+        import src.prediction.idsafe_control_plane as control_plane
+
+        for raw in (
+            b'{"value":1,"value":2}\n',
+            b'{"value":NaN}\n',
+            b'{"value":1e999}\n',
+        ):
+            with self.subTest(raw=raw):
+                with self.assertRaisesRegex(ValueError, "duplicate|non-finite|invalid"):
+                    control_plane._parse_strict_json(raw, label="legacy row fixture")
+
     def test_yaml_reader_rejects_duplicate_mapping_keys(self) -> None:
         import src.prediction.idsafe_control_plane as control_plane
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -305,13 +306,36 @@ class _SnapshotCollector:
         return tuple(self._entries[key] for key in sorted(self._entries))
 
 
+def _parse_strict_json(raw: bytes, *, label: str) -> object:
+    def unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"{label} contains duplicate JSON key: {key}")
+            result[key] = value
+        return result
+
+    def finite_float(token: str) -> float:
+        value = float(token)
+        if not math.isfinite(value):
+            raise ValueError(f"{label} contains a non-finite number")
+        return value
+
+    try:
+        return json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=unique_pairs,
+            parse_constant=lambda token: (_ for _ in ()).throw(ValueError(token)),
+            parse_float=finite_float,
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        raise ValueError(f"invalid {label}: {exc}") from exc
+
+
 def _parse_canonical_json(raw: bytes, *, label: str) -> dict[str, Any]:
     if raw.startswith(b"\xef\xbb\xbf") or b"\r" in raw:
         raise ValueError(f"{label} must be canonical UTF-8/LF JSON")
-    try:
-        payload = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ValueError(f"invalid {label}: {exc}") from exc
+    payload = _parse_strict_json(raw, label=label)
     if type(payload) is not dict or _canonical_json_bytes(payload) != raw:
         raise ValueError(f"{label} is not canonical JSON")
     return dict(payload)
@@ -424,7 +448,9 @@ def _verify_and_summarize_train_val(
                 raise ValueError(f"{label} JSONL row exceeds metadata size limit")
             if raw_line in {b"", b"\n"} or not raw_line.endswith(b"\n"):
                 raise ValueError(f"{label} contains an invalid JSONL row")
-            row = _parse_canonical_json(raw_line, label=f"{label} row {line_number}")
+            row = _parse_strict_json(raw_line, label=f"{label} row {line_number}")
+            if type(row) is not dict:
+                raise ValueError(f"{label} row {line_number} must be an object")
             sid = _portable_component(row.get("session_id"), label=f"{label} session_id")
             history = row.get("history")
             future = row.get("future")

@@ -91,6 +91,18 @@ def _sample(session_id: str, class_name: str = "car") -> bytes:
     )
 
 
+def _noncanonical_jsonl(raw: bytes) -> bytes:
+    return b"".join(
+        json.dumps(
+            json.loads(line),
+            ensure_ascii=False,
+            sort_keys=True,
+        ).encode("utf-8")
+        + b"\n"
+        for line in raw.splitlines()
+    )
+
+
 @dataclass
 class Fixture:
     root: Path
@@ -259,6 +271,10 @@ def _make_fixture(root: Path) -> Fixture:
         # Invalid UTF-8 and no LF: any decoding, JSONL iteration or newline-counting is a bug.
         "test": b"\xffNEW-TEST-OPAQUE",
     }
+    legacy_train_raw = _noncanonical_jsonl(idsafe_split_raw["train"])
+    legacy_val_raw = _noncanonical_jsonl(idsafe_split_raw["val"])
+    assert legacy_train_raw != idsafe_split_raw["train"]
+    assert legacy_val_raw != idsafe_split_raw["val"]
     idsafe_merged_raw = b"IDSAFE-MERGED-OPAQUE"
     (idsafe_root / "merged_motion_samples.jsonl").write_bytes(idsafe_merged_raw)
     for usage, raw in idsafe_split_raw.items():
@@ -391,13 +407,13 @@ def _make_fixture(root: Path) -> Fixture:
         "splits": {
             "train": _split(
                 "datasets/motion_samples/public_video_v2_bytetrack/splits/motion_samples_train.jsonl",
-                idsafe_split_raw["train"],
+                legacy_train_raw,
                 5,
                 "train",
             ),
             "val": _split(
                 "datasets/motion_samples/public_video_v2_bytetrack/splits/motion_samples_val.jsonl",
-                idsafe_split_raw["val"],
+                legacy_val_raw,
                 2,
                 "val",
             ),
@@ -413,8 +429,8 @@ def _make_fixture(root: Path) -> Fixture:
         legacy_root / "manifest.json": old_manifest_raw,
         legacy_root / "merged_motion_samples.jsonl": old_merged_raw,
         legacy_root / "splits/motion_samples_split_manifest.json": old_split_manifest_raw,
-        legacy_root / "splits/motion_samples_train.jsonl": idsafe_split_raw["train"],
-        legacy_root / "splits/motion_samples_val.jsonl": idsafe_split_raw["val"],
+        legacy_root / "splits/motion_samples_train.jsonl": legacy_train_raw,
+        legacy_root / "splits/motion_samples_val.jsonl": legacy_val_raw,
         legacy_root / "splits/motion_samples_test.jsonl": old_test_raw,
     }
     for path, raw in physical_legacy.items():
@@ -470,6 +486,18 @@ def _fake_git_state() -> dict[str, object]:
 
 
 class CompareMotionPacksTests(unittest.TestCase):
+    def test_relaxed_legacy_rows_still_reject_duplicate_and_nonfinite_json(self) -> None:
+        for raw in (
+            b'{"value":1,"value":2}\n',
+            b'{"value":NaN}\n',
+            b'{"value":1e999}\n',
+        ):
+            with self.subTest(raw=raw):
+                with self.assertRaisesRegex(
+                    ValueError, "duplicate|non-finite|NaN|Infinity|strict"
+                ):
+                    comparison._parse_strict_json(raw, label="legacy row fixture")
+
     def _run(self, fixture: Fixture, *, run_id: str = "fixture_run") -> Path:
         with (
             patch.object(comparison, "PROJECT_ROOT", fixture.root),
