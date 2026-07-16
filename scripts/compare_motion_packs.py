@@ -480,7 +480,7 @@ def _validate_safe_object(
     record["logical_path"] = _portable_path(record["logical_path"], label=f"{label}.logical_path")
     if type(record["sha256"]) is not str or _HEX64.fullmatch(record["sha256"]) is None:
         raise ValueError(f"{label}.sha256 must be lowercase 64-hex")
-    _exact_int(record["size_bytes"], label=f"{label}.size_bytes", minimum=1)
+    _exact_int(record["size_bytes"], label=f"{label}.size_bytes")
     _exact_int(record["row_count"], label=f"{label}.row_count")
     if type(record["schema"]) is not str or record["schema"] != expected_schema:
         raise ValueError(f"{label}.schema must equal {expected_schema}")

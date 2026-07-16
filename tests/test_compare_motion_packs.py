@@ -214,13 +214,17 @@ def _make_fixture(root: Path) -> Fixture:
                 ),
             }
         )
-        sample_raw = _sample(sid, "person" if index % 2 else "car")
+        sample_raw = (
+            b""
+            if usage == "qualitative_only"
+            else _sample(sid, "person" if index % 2 else "car")
+        )
         if usage in role_rows:
             role_rows[usage].append(sample_raw)
         motion_record = _safe(
             f"clips/{sid}/motion_samples.jsonl",
             sample_raw,
-            1,
+            0 if usage == "qualitative_only" else 1,
             "motion_prediction_samples_jsonl_v1",
         )
         clips.append(
@@ -294,7 +298,7 @@ def _make_fixture(root: Path) -> Fixture:
         "merged_samples": _safe(
             "merged_motion_samples.jsonl",
             idsafe_merged_raw,
-            10,
+            9,
             "motion_prediction_samples_jsonl_v1",
         ),
     }
@@ -321,11 +325,11 @@ def _make_fixture(root: Path) -> Fixture:
     split_manifest = {
         "artifact_kind": "idsafe_motion_samples_split_manifest",
         "count_closure": {
-            "merged_row_count": 10,
+            "merged_row_count": 9,
             "train_row_count": 5,
             "val_row_count": 2,
             "test_row_count": 2,
-            "excluded_row_count": 1,
+            "excluded_row_count": 0,
         },
         "data_manifest": envelope["manifest"],
         "include_qualitative": True,
@@ -338,8 +342,8 @@ def _make_fixture(root: Path) -> Fixture:
                 "session_id": sid,
                 "usage": usage,
                 "source_motion_samples": clips[index]["motion_samples"],
-                "input_row_count": 1,
-                "excluded_row_count": 1 if usage == "qualitative_only" else 0,
+                "input_row_count": 0 if usage == "qualitative_only" else 1,
+                "excluded_row_count": 0,
             }
             for index, (sid, usage) in enumerate(sorted(SESSIONS.items()))
         ],
