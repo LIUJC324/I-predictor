@@ -1,0 +1,152 @@
+artifact_kind: idsafe_legacy_inventory_lock
+schema_version: 1
+logical_root: public_video_v2_bytetrack
+objects:
+  source_config:
+    logical_path: configs/public_video_v2.yaml
+    sha256: aea7c8bb643660aa7a6173ec81b9b1d47095d7c015c9bb07fe2b192f3b392466
+    size_bytes: 4740
+    row_count: 1
+    schema: source_pack_config_yaml_v1
+  recipe:
+    logical_path: configs/public_video_v2_bytetrack.yaml
+    sha256: 7d770f1dc7567881b2d405dc1553f9d2c6cb8d6d51473e06f03f9bd6fe685437
+    size_bytes: 985
+    row_count: 1
+    schema: derived_pack_recipe_yaml_v1
+  pack_manifest:
+    logical_path: datasets/motion_samples/public_video_v2_bytetrack/manifest.json
+    sha256: c48ed6adc499663e4ed556028066c64d35a6676d51f9e9aba0ecf8079f8e3d2f
+    size_bytes: 37412
+    row_count: 1
+    schema: legacy_motion_pack_manifest_v1
+  merged_samples:
+    logical_path: datasets/motion_samples/public_video_v2_bytetrack/merged_motion_samples.jsonl
+    sha256: 9d262495c6355a397c0a1d837ee143c766e031dd9a1c3e451cf391065499b1ef
+    size_bytes: 177400928
+    row_count: 13662
+    schema: motion_prediction_samples_jsonl_v1
+  split_manifest:
+    logical_path: datasets/motion_samples/public_video_v2_bytetrack/splits/motion_samples_split_manifest.json
+    sha256: e2e83d5bc1ee21ff9ba61971fefb73e2fa48ab9e60d0a4474fce5e6a32670b7f
+    size_bytes: 2121
+    row_count: 1
+    schema: legacy_motion_split_manifest_v1
+  splits:
+    train:
+      logical_path: datasets/motion_samples/public_video_v2_bytetrack/splits/motion_samples_train.jsonl
+      sha256: ada4d75d0d5e5fd48614330f5aa23e7ced57634644c4bb64811c32a7600528ec
+      size_bytes: 138353325
+      row_count: 10649
+      schema: motion_prediction_samples_jsonl_v1
+      usage: train
+    val:
+      logical_path: datasets/motion_samples/public_video_v2_bytetrack/splits/motion_samples_val.jsonl
+      sha256: 0fe6fb2625ad46f609963588057e0f01a7ac50ef9429e9b13d96a95158a7c51e
+      size_bytes: 12632355
+      row_count: 975
+      schema: motion_prediction_samples_jsonl_v1
+      usage: val
+    test:
+      logical_path: datasets/motion_samples/public_video_v2_bytetrack/splits/motion_samples_test.jsonl
+      sha256: 6e541f09641ab25271ddc5f7ca7687e9536a6bbf3b78aa3788c47933b0df5617
+      size_bytes: 26415248
+      row_count: 2038
+      schema: motion_prediction_samples_jsonl_v1
+      usage: test
+frozen_frames:
+  - session_id: mixkit_2026_dark_tunnel
+    object:
+      logical_path: datasets/motion_samples/public_video_v2_bytetrack/clips/mixkit_2026_dark_tunnel/frames.jsonl
+      sha256: 13509b94949748201df6cb2e7a2b9e91f53e384f20dc6e810cfd07c9dc64319a
+      size_bytes: 219265
+      row_count: 312
+      schema: frame_detections_jsonl_v1
+  - session_id: mixkit_3428_street_people_dusk
+    object:
+      logical_path: datasets/motion_samples/public_video_v2_bytetrack/clips/mixkit_3428_street_people_dusk/frames.jsonl
+      sha256: a64d26c3d6b6d9ed57a69172872cd1c69e404a381b9b8d95cb78039135093fab
+      size_bytes: 1900744
+      row_count: 450
+      schema: frame_detections_jsonl_v1
+  - session_id: mixkit_4000_busy_street_fast
+    object:
+      logical_path: datasets/motion_samples/public_video_v2_bytetrack/clips/mixkit_4000_busy_street_fast/frames.jsonl
+      sha256: abb3682d77d385b6cd7b31928fbc8fb732c81e5962022604cf3a49bc607c30a1
+      size_bytes: 2395472
+      row_count: 401
+      schema: frame_detections_jsonl_v1
+  - session_id: mixkit_40917_junction_movement
+    object:
+      logical_path: datasets/motion_samples/public_video_v2_bytetrack/clips/mixkit_40917_junction_movement/frames.jsonl
+      sha256: 44e8e9a4fe6934cf57545bb8cbfeb0170ebba6e7e1658a76d944d832d2c8c8e9
+      size_bytes: 117598
+      row_count: 450
+      schema: frame_detections_jsonl_v1
+  - session_id: mixkit_42039_night_traffic_car_view
+    object:
+      logical_path: datasets/motion_samples/public_video_v2_bytetrack/clips/mixkit_42039_night_traffic_car_view/frames.jsonl
+      sha256: b331916809d7f45b26a55106e699de260f238d09d93d368915ac665cd627758a
+      size_bytes: 323895
+      row_count: 408
+      schema: frame_detections_jsonl_v1
+  - session_id: mixkit_42368_highway_sunny
+    object:
+      logical_path: datasets/motion_samples/public_video_v2_bytetrack/clips/mixkit_42368_highway_sunny/frames.jsonl
+      sha256: 5700192b33fb24078ec44d8fe29190649b240aff288556d2edb548d275245efa
+      size_bytes: 631445
+      row_count: 295
+      schema: frame_detections_jsonl_v1
+  - session_id: mixkit_4331_traffic_rainy_night
+    object:
+      logical_path: datasets/motion_samples/public_video_v2_bytetrack/clips/mixkit_4331_traffic_rainy_night/frames.jsonl
+      sha256: 01e7ce5075fb3ab932fead46626017d0417491b260f79e6141ae51b318cd155d
+      size_bytes: 805918
+      row_count: 447
+      schema: frame_detections_jsonl_v1
+  - session_id: mixkit_4332_times_square_rainy_night
+    object:
+      logical_path: datasets/motion_samples/public_video_v2_bytetrack/clips/mixkit_4332_times_square_rainy_night/frames.jsonl
+      sha256: f69058335ce317b61b5edd917c1bbcb14737103f0521cab221f689fa412e8799
+      size_bytes: 1654466
+      row_count: 450
+      schema: frame_detections_jsonl_v1
+  - session_id: mixkit_4401_crosswalk_crowd
+    object:
+      logical_path: datasets/motion_samples/public_video_v2_bytetrack/clips/mixkit_4401_crosswalk_crowd/frames.jsonl
+      sha256: 030890fa7abe6bec4a7ade9ea3261893e3da466746b252cea3de0a964b1dd845
+      size_bytes: 1297955
+      row_count: 450
+      schema: frame_detections_jsonl_v1
+  - session_id: mixkit_4442_times_square_sunny
+    object:
+      logical_path: datasets/motion_samples/public_video_v2_bytetrack/clips/mixkit_4442_times_square_sunny/frames.jsonl
+      sha256: 6de29bcc401405aaddc6525125f7c508b58d0dda0f365e45729195f68298ca50
+      size_bytes: 923908
+      row_count: 216
+      schema: frame_detections_jsonl_v1
+session_usage:
+  mixkit_2026_dark_tunnel: test
+  mixkit_3428_street_people_dusk: train
+  mixkit_4000_busy_street_fast: train
+  mixkit_40917_junction_movement: qualitative_only
+  mixkit_42039_night_traffic_car_view: val
+  mixkit_42368_highway_sunny: train
+  mixkit_4331_traffic_rainy_night: train
+  mixkit_4332_times_square_rainy_night: train
+  mixkit_4401_crosswalk_crowd: val
+  mixkit_4442_times_square_sunny: test
+tracker_projection:
+  tracker_type: byte_track
+  byte_track_frame_rate: 30
+  byte_track_high_threshold: 0.25
+  byte_track_low_threshold: 0.10
+  byte_track_new_track_threshold: 0.25
+  byte_track_buffer: 30
+  byte_track_match_threshold: 0.80
+  byte_track_fuse_score: true
+  adapter_scope: legacy_unbound
+  backend_scope: legacy_unbound
+  assignment_scope: legacy_unbound
+  instance_scope: legacy_unbound
+legacy_checkpoint_input_provenance: legacy_unbound

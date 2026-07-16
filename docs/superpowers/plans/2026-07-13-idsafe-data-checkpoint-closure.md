@@ -626,6 +626,8 @@ val_summary = the exact idsafe val partition summary
 
 The view contains no full comparison payload, test partition/session/count/scene/class field, runtime field or self-hash. The only full-comparison value is its external object record.
 
+`validate_selection_pack_view` is an authority-aware consumer, not a digest-only helper. Its exact call supplies canonical `raw` view bytes, the exact control record, and required keyword-only canonical `pack_comparison_raw`, `data_manifest_raw` and `split_manifest_raw` bytes. It authenticates all four byte strings against the control records before requiring `view.val_split == split_manifest.outputs.val`, `view.val_sessions` to equal the sorted `usage=val` data-manifest projection, and `view.val_summary == pack_comparison.train_val_statistics.idsafe.val`. Omitting any authority or synchronously re-signing a view that disagrees with those authorities fails closed.
+
 The child also emits `initial_lineage_state.json`, `control_record.json` and `run_envelope.json`. Their exact schemas are:
 
 ```text
