@@ -21,6 +21,64 @@ def _canonical(value: object) -> bytes:
 
 
 class IdsafeCheckpointEvaluationTests(unittest.TestCase):
+    def test_same_run_authority_overrides_are_paired_exact_and_byte_identical(self) -> None:
+        from scripts import run_idsafe_checkpoint_evaluation as evaluation
+
+        configured_view = (
+            PROJECT_ROOT
+            / "outputs/idsafe_pretraining/runs/idsafe_pretrain_20260716T145510Z/pack_comparison/selection_pack_view.json"
+        )
+        configured_control = configured_view.parent / "control_record.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            output_root = Path(tmp)
+            same_run = output_root / "run_a/pack_comparison"
+            same_run.mkdir(parents=True)
+            view = same_run / "selection_pack_view.json"
+            control = same_run / "control_record.json"
+            view.write_bytes(configured_view.read_bytes())
+            control.write_bytes(configured_control.read_bytes())
+            self.assertEqual(
+                evaluation.resolve_selection_authority_paths(
+                    configured_view=configured_view,
+                    configured_control=configured_control,
+                    output_root=output_root,
+                    run_id="run_a",
+                    view_override=view,
+                    control_override=control,
+                ),
+                (view.resolve(), control.resolve()),
+            )
+            with self.assertRaisesRegex(ValueError, "together|paired"):
+                evaluation.resolve_selection_authority_paths(
+                    configured_view=configured_view,
+                    configured_control=configured_control,
+                    output_root=output_root,
+                    run_id="run_a",
+                    view_override=view,
+                    control_override=None,
+                )
+            wrong = same_run / "wrong.json"
+            wrong.write_bytes(view.read_bytes())
+            with self.assertRaisesRegex(ValueError, "same-run|path"):
+                evaluation.resolve_selection_authority_paths(
+                    configured_view=configured_view,
+                    configured_control=configured_control,
+                    output_root=output_root,
+                    run_id="run_a",
+                    view_override=wrong,
+                    control_override=control,
+                )
+            view.write_bytes(view.read_bytes() + b" ")
+            with self.assertRaisesRegex(ValueError, "frozen|byte"):
+                evaluation.resolve_selection_authority_paths(
+                    configured_view=configured_view,
+                    configured_control=configured_control,
+                    output_root=output_root,
+                    run_id="run_a",
+                    view_override=view,
+                    control_override=control,
+                )
+
     def test_existing_evaluation_children_require_paired_same_run_outputs(self) -> None:
         from scripts import calibrate_uncertainty_threshold as calibration
         from scripts import run_baseline_comparison as baseline

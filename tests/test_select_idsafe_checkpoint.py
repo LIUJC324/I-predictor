@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import tempfile
 import unittest
 from copy import deepcopy
 from pathlib import Path
@@ -13,6 +14,13 @@ SOURCE = (
     PROJECT_ROOT
     / "outputs/idsafe_pretraining/runs/idsafe_pretrain_20260716T145510Z/pack_comparison"
 )
+
+
+def _canonical(value: object) -> bytes:
+    return (
+        json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        + "\n"
+    ).encode("utf-8")
 
 
 def _metric(count: int, fde: float) -> dict[str, object]:
@@ -80,6 +88,72 @@ def _evaluation(view_sha: str) -> dict[str, object]:
 
 
 class SelectIdsafeCheckpointTests(unittest.TestCase):
+    def test_formal_selector_requires_frozen_config_and_same_run_inputs(self) -> None:
+        from scripts.select_idsafe_checkpoint import execute_selection
+
+        config_path = PROJECT_ROOT / "configs/idsafe_checkpoint_selection.yaml"
+        lock_path = PROJECT_ROOT / "configs/idsafe_candidate_config_lock.yaml"
+        config = __import__("yaml").safe_load(config_path.read_text(encoding="utf-8"))
+        candidate_id = config["candidate_binding"]["checkpoint_id"]
+        view_raw = (SOURCE / "selection_pack_view.json").read_bytes()
+        evidence = _evaluation(hashlib.sha256(view_raw).hexdigest())
+        evidence["candidate_lineage"] = {
+            "candidate_bundle_sha256": config["candidate_binding"]["candidate_bundle_sha256"],
+            "checkpoint_sha256": config["candidate_binding"]["checkpoint_sha256"],
+            "input_provenance_sha256": config["candidate_binding"]["input_provenance_sha256"],
+        }
+        evidence["models"][candidate_id] = evidence["models"].pop("candidate_id")
+        with tempfile.TemporaryDirectory() as tmp:
+            output_root = Path(tmp)
+            run_root = output_root / "run_a"
+            pack = run_root / "pack_comparison"
+            evaluation_dir = run_root / "idsafe_evaluation"
+            pack.mkdir(parents=True)
+            evaluation_dir.mkdir()
+            view = pack / "selection_pack_view.json"
+            control = pack / "control_record.json"
+            evaluation_path = evaluation_dir / "selection_evaluation_manifest.json"
+            view.write_bytes(view_raw)
+            control.write_bytes((SOURCE / "control_record.json").read_bytes())
+            evaluation_path.write_bytes(_canonical(evidence))
+            output = execute_selection(
+                config_path=config_path,
+                config_lock_path=lock_path,
+                evaluation_path=evaluation_path,
+                selection_pack_view=view,
+                comparison_control_record=control,
+                output_root=output_root,
+                run_id="run_a",
+            )
+            decision = json.loads(output.read_bytes())
+            envelope = json.loads((output.parent / "run_envelope.json").read_bytes())
+            self.assertEqual(decision["state"], "candidate_selected")
+            self.assertEqual(envelope["run_id"], "run_a")
+            self.assertEqual(envelope["decision_sha256"], hashlib.sha256(output.read_bytes()).hexdigest())
+            with self.assertRaises(FileExistsError):
+                execute_selection(
+                    config_path=config_path,
+                    config_lock_path=lock_path,
+                    evaluation_path=evaluation_path,
+                    selection_pack_view=view,
+                    comparison_control_record=control,
+                    output_root=output_root,
+                    run_id="run_a",
+                )
+
+            tampered = output_root / "tampered.yaml"
+            tampered.write_bytes(config_path.read_bytes() + b"# tampered\n")
+            with self.assertRaisesRegex(ValueError, "config lock|frozen"):
+                execute_selection(
+                    config_path=tampered,
+                    config_lock_path=lock_path,
+                    evaluation_path=evaluation_path,
+                    selection_pack_view=view,
+                    comparison_control_record=control,
+                    output_root=output_root,
+                    run_id="run_b",
+                )
+
     def _inputs(self) -> tuple[dict[str, object], dict[str, object], bytes, dict[str, object]]:
         from scripts.select_idsafe_checkpoint import load_config
 

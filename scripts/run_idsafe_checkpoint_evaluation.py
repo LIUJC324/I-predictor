@@ -502,22 +502,312 @@ def validate_final_test_authority(
     return dict(frozen_selection), dict(grant)
 
 
+def _resolve(raw: str | Path) -> Path:
+    path = Path(raw)
+    return path.resolve() if path.is_absolute() else (PROJECT_ROOT / path).resolve()
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fp:
+        for block in iter(lambda: fp.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _load_config_lock(path: Path, config_path: Path, config: Mapping[str, Any]) -> dict[str, Any]:
+    import yaml
+
+    lock = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if type(lock) is not dict or lock.get("artifact_kind") != "idsafe_candidate_config_lock":
+        raise ValueError("candidate config lock header mismatch")
+    record = dict(dict(lock.get("configs") or {}).get("evaluation") or {})
+    raw = config_path.read_bytes()
+    if (
+        record.get("raw_sha256") != hashlib.sha256(raw).hexdigest()
+        or record.get("effective_sha256") != hashlib.sha256(
+            canonical_json_bytes(dict(config))
+        ).hexdigest()
+        or record.get("size_bytes") != len(raw)
+    ):
+        raise ValueError("evaluation config does not match frozen config lock")
+    if lock.get("candidate_binding", {}).get("checkpoint_id") != config["candidate_binding"]["checkpoint_id"]:
+        raise ValueError("evaluation config-lock candidate mismatch")
+    return dict(lock)
+
+
+def resolve_selection_authority_paths(
+    *,
+    configured_view: Path,
+    configured_control: Path,
+    output_root: Path,
+    run_id: str,
+    view_override: Path | None,
+    control_override: Path | None,
+) -> tuple[Path, Path]:
+    configured = (configured_view.resolve(), configured_control.resolve())
+    if view_override is None and control_override is None:
+        return configured
+    if view_override is None or control_override is None:
+        raise ValueError("selection authority overrides must be provided together as a paired input")
+    expected_root = output_root.resolve() / run_id / "pack_comparison"
+    expected = (
+        (expected_root / "selection_pack_view.json").resolve(),
+        (expected_root / "control_record.json").resolve(),
+    )
+    actual = (view_override.resolve(), control_override.resolve())
+    if actual != expected:
+        raise ValueError("selection authority override is not the exact same-run component path")
+    for frozen, reproduced, label in zip(
+        configured, actual, ("selection view", "comparison control")
+    ):
+        if frozen.read_bytes() != reproduced.read_bytes():
+            raise ValueError(f"same-run {label} is not byte-identical to frozen authority")
+    return actual
+
+
+def _per_sample_metrics(
+    *,
+    torch: Any,
+    pred_points: Any,
+    target_points: Any,
+    pred_velocities: Any,
+    target_velocities: Any,
+    uncertainty: Any,
+) -> list[dict[str, float]]:
+    distances = torch.linalg.norm(pred_points - target_points, dim=-1)
+    ade = distances.mean(dim=1)
+    fde = distances[:, -1]
+    velocity = torch.mean(torch.abs(pred_velocities - target_velocities), dim=(1, 2))
+    rmse = torch.sqrt(torch.mean((pred_points - target_points) ** 2, dim=(1, 2)))
+    mean_uncertainty = uncertainty.reshape(uncertainty.shape[0], -1).mean(dim=1)
+    return [
+        {
+            "ade": float(ade[index].detach().float().cpu().item()),
+            "fde": float(fde[index].detach().float().cpu().item()),
+            "mean_uncertainty": float(
+                mean_uncertainty[index].detach().float().cpu().item()
+            ),
+            "point_rmse": float(rmse[index].detach().float().cpu().item()),
+            "velocity_l1": float(velocity[index].detach().float().cpu().item()),
+        }
+        for index in range(int(ade.shape[0]))
+    ]
+
+
+def evaluate_selection_phase(
+    *,
+    config_path: Path,
+    config_lock_path: Path,
+    output_root: Path,
+    run_id: str,
+    device_override: str | None = None,
+    selection_pack_view_override: Path | None = None,
+    comparison_control_override: Path | None = None,
+) -> Path:
+    import yaml
+    import torch
+    from torch.utils.data import DataLoader
+
+    from src.prediction.dataset import MotionPredictionDataset, motion_collate_fn
+    from src.prediction.metrics import constant_velocity_future_points
+    from src.prediction.models import build_motion_predictor
+
+    config_path = config_path.resolve()
+    config = validate_evaluation_config(load_config(config_path), allow_unresolved=False)
+    _load_config_lock(config_lock_path.resolve(), config_path, config)
+    view_path, control_path = resolve_selection_authority_paths(
+        configured_view=_resolve(config["selection_pack_view"]),
+        configured_control=_resolve(config["comparison_control_record"]),
+        output_root=output_root,
+        run_id=run_id,
+        view_override=selection_pack_view_override,
+        control_override=comparison_control_override,
+    )
+    authority = load_selection_authority(
+        selection_pack_view=view_path,
+        comparison_control_record=control_path,
+        data_manifest=_resolve(config["data_manifest"]),
+        split_manifest=_resolve(config["split_manifest"]),
+    )
+    view = authority["view"]
+    data_manifest_path = _resolve(config["data_manifest"])
+    val_path = data_manifest_path.parent / view["val_split"]["logical_path"]
+    val_raw = val_path.read_bytes()
+    _verify_raw_record(val_raw, view["val_split"], label="val split")
+
+    training = yaml.safe_load(_resolve(config["training_config"]).read_text(encoding="utf-8"))
+    data_cfg = dict(training.get("data") or {})
+    train_cfg = dict(training.get("train") or {})
+    dataset = MotionPredictionDataset(
+        sample_path=val_path,
+        spatial_size=int(data_cfg.get("spatial_size", 32)),
+        default_spatial_channels=int(data_cfg.get("spatial_channels", 6)),
+        agent_centric=bool(data_cfg.get("agent_centric", False)),
+        quality_feature_schema=str(data_cfg.get("quality_feature_schema", "legacy_v1")),
+    )
+    requested = str(device_override or train_cfg.get("device", "auto"))
+    if requested == "auto":
+        device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+    else:
+        device = torch.device(requested)
+    loader = DataLoader(
+        dataset,
+        batch_size=int(train_cfg.get("batch_size", 16)),
+        shuffle=False,
+        num_workers=0,
+        collate_fn=motion_collate_fn,
+        pin_memory=device.type == "cuda",
+    )
+    model_specs = [dict(item) for item in config["checkpoints"]]
+    binding = dict(config["candidate_binding"])
+    model_specs.append(
+        {
+            "allow_checkpoint_fallback": False,
+            "checkpoint_id": binding["checkpoint_id"],
+            "path": binding["checkpoint_path"],
+            "sha256": binding["checkpoint_sha256"],
+        }
+    )
+    checkpoint_rows: dict[str, list[dict[str, Any]]] = {}
+    cv_rows: list[dict[str, Any]] | None = None
+    samples = list(dataset.samples)
+    for spec in model_specs:
+        checkpoint_path = _resolve(spec["path"])
+        if _file_sha256(checkpoint_path) != spec["sha256"]:
+            raise ValueError(f"checkpoint hash mismatch: {spec['checkpoint_id']}")
+        checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
+        checkpoint_config = dict(checkpoint.get("config") or {})
+        model = build_motion_predictor(dict(checkpoint_config.get("model") or {})).to(device)
+        model.load_state_dict(checkpoint["model_state_dict"])
+        model.eval()
+        rows: list[dict[str, Any]] = []
+        cv_candidate: list[dict[str, Any]] = []
+        offset = 0
+        with torch.no_grad():
+            for batch in loader:
+                history = batch["history_states"].to(device)
+                spatial = batch["spatial_tensor"].to(device)
+                quality = batch["quality_features"].to(device)
+                recent = batch["recent_error"].to(device)
+                target_points = batch["target_points"].to(device)
+                target_velocities = batch["target_velocities"].to(device)
+                output = model(history, spatial, quality, recent)
+                metrics = _per_sample_metrics(
+                    torch=torch,
+                    pred_points=output.future_points,
+                    target_points=target_points,
+                    pred_velocities=output.future_velocities,
+                    target_velocities=target_velocities,
+                    uncertainty=output.uncertainty,
+                )
+                cv_points = constant_velocity_future_points(
+                    history[:, -1, 0:2],
+                    history[:, -1, 2:4],
+                    int(target_points.shape[1]),
+                    float(data_cfg.get("motion_dt", 0.1)),
+                )
+                cv_velocities = history[:, -1, 2:4].unsqueeze(1).expand_as(target_velocities)
+                cv_metrics = _per_sample_metrics(
+                    torch=torch,
+                    pred_points=cv_points,
+                    target_points=target_points,
+                    pred_velocities=cv_velocities,
+                    target_velocities=target_velocities,
+                    uncertainty=torch.zeros((target_points.shape[0], 1), device=device),
+                )
+                for index, values in enumerate(metrics):
+                    sample = samples[offset + index]
+                    identity = {
+                        "class_name": sample.get("class_name")
+                        or dict(sample.get("metadata") or {}).get("class_name"),
+                        "sample_id": _sample_id(sample, offset + index),
+                        "session_id": sample.get("session_id"),
+                    }
+                    rows.append({**identity, **values})
+                    cv_candidate.append({**identity, **cv_metrics[index]})
+                offset += len(metrics)
+        if offset != len(dataset):
+            raise RuntimeError("evaluation did not produce one row per val sample")
+        checkpoint_rows[str(spec["checkpoint_id"])] = rows
+        if cv_rows is None:
+            cv_rows = cv_candidate
+    assert cv_rows is not None
+    checkpoint_rows["constant_velocity"] = cv_rows
+    expected_ids = [str(item["checkpoint_id"]) for item in model_specs] + [
+        "constant_velocity"
+    ]
+    config_raw = config_path.read_bytes()
+    manifest = build_selection_evaluation_manifest(
+        view=view,
+        view_sha256=authority["selection_pack_view_sha256"],
+        config_sha256=hashlib.sha256(config_raw).hexdigest(),
+        effective_config_sha256=hashlib.sha256(
+            canonical_json_bytes(config)
+        ).hexdigest(),
+        data_manifest_sha256=authority["data_manifest_sha256"],
+        split_manifest_sha256=authority["split_manifest_sha256"],
+        checkpoint_rows=checkpoint_rows,
+        expected_checkpoint_ids=expected_ids,
+        candidate_lineage={
+            "candidate_bundle_sha256": binding["candidate_bundle_sha256"],
+            "checkpoint_sha256": binding["checkpoint_sha256"],
+            "input_provenance_sha256": binding["input_provenance_sha256"],
+        },
+        retention_target=float(config["matched_retention"]["target"]),
+        retention_tolerance=float(config["matched_retention"]["tolerance"]),
+    )
+    component = output_root.resolve() / run_id / "idsafe_evaluation"
+    component.mkdir(parents=True, exist_ok=False)
+    manifest_path = component / "selection_evaluation_manifest.json"
+    manifest_raw = canonical_json_bytes(manifest)
+    manifest_path.write_bytes(manifest_raw)
+    (component / "run_envelope.json").write_bytes(
+        canonical_json_bytes(
+            {
+                "artifact_kind": "idsafe_selection_evaluation_run",
+                "manifest_sha256": hashlib.sha256(manifest_raw).hexdigest(),
+                "run_id": run_id,
+                "schema_version": 1,
+                "status": "pass",
+                "test_rows_decoded": False,
+            }
+        )
+    )
+    return manifest_path
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--phase", choices=("selection", "final-test"), required=True)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--output-root", type=Path, required=True)
+    parser.add_argument(
+        "--config-lock",
+        type=Path,
+        default=PROJECT_ROOT / "configs/idsafe_candidate_config_lock.yaml",
+    )
+    parser.add_argument("--device", default=None)
+    parser.add_argument("--selection-pack-view", type=Path)
+    parser.add_argument("--comparison-control-record", type=Path)
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
-    config = validate_evaluation_config(load_config(args.config), allow_unresolved=False)
-    del config
-    raise RuntimeError(
-        "formal evaluation execution is enabled only after Task 10 freezes candidate-bound configs"
+    if args.phase != "selection":
+        raise RuntimeError("final-test execution requires the parent grant and is not a selection command")
+    output = evaluate_selection_phase(
+        config_path=args.config,
+        config_lock_path=args.config_lock,
+        output_root=args.output_root,
+        run_id=args.run_id,
+        device_override=args.device,
+        selection_pack_view_override=args.selection_pack_view,
+        comparison_control_override=args.comparison_control_record,
     )
+    print(json.dumps({"output": str(output), "run_id": args.run_id, "status": "pass"}, indent=2))
 
 
 if __name__ == "__main__":

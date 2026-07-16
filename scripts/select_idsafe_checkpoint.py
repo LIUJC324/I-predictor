@@ -69,6 +69,56 @@ def load_config(path: Path) -> dict[str, Any]:
     return dict(value)
 
 
+def _parse_canonical(raw: bytes, *, label: str) -> dict[str, Any]:
+    def unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"{label} contains duplicate key: {key}")
+            result[key] = value
+        return result
+
+    try:
+        value = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=unique_pairs,
+            parse_constant=lambda token: (_ for _ in ()).throw(ValueError(token)),
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        raise ValueError(f"invalid {label}: {exc}") from exc
+    if type(value) is not dict or canonical_json_bytes(value) != raw:
+        raise ValueError(f"{label} must be canonical JSON")
+    return dict(value)
+
+
+def _load_config_lock(
+    path: Path, config_path: Path, config: Mapping[str, Any]
+) -> dict[str, Any]:
+    import yaml
+
+    lock = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if type(lock) is not dict or lock.get("artifact_kind") != "idsafe_candidate_config_lock":
+        raise ValueError("candidate config lock header mismatch")
+    record = dict(dict(lock.get("configs") or {}).get("selection") or {})
+    raw = config_path.read_bytes()
+    if (
+        record.get("raw_sha256") != hashlib.sha256(raw).hexdigest()
+        or record.get("effective_sha256")
+        != hashlib.sha256(canonical_json_bytes(dict(config))).hexdigest()
+        or record.get("size_bytes") != len(raw)
+    ):
+        raise ValueError("selection config does not match frozen config lock")
+    binding = dict(lock.get("candidate_binding") or {})
+    if any(binding.get(key) != config["candidate_binding"].get(key) for key in (
+        "candidate_bundle_sha256",
+        "checkpoint_id",
+        "checkpoint_sha256",
+        "input_provenance_sha256",
+    )):
+        raise ValueError("selection config-lock candidate mismatch")
+    return dict(lock)
+
+
 def _sha(value: object, *, label: str) -> str:
     if type(value) is not str or _SHA256.fullmatch(value) is None:
         raise ValueError(f"{label} must be a lowercase SHA-256")
@@ -369,6 +419,70 @@ def select_candidate(
     }
 
 
+def execute_selection(
+    *,
+    config_path: Path,
+    config_lock_path: Path,
+    evaluation_path: Path,
+    selection_pack_view: Path,
+    comparison_control_record: Path,
+    output_root: Path,
+    run_id: str,
+) -> Path:
+    config_path = config_path.resolve()
+    config = validate_selection_config(load_config(config_path), allow_unresolved=False)
+    _load_config_lock(config_lock_path.resolve(), config_path, config)
+    run_root = output_root.resolve() / run_id
+    expected = {
+        "evaluation": run_root / "idsafe_evaluation/selection_evaluation_manifest.json",
+        "view": run_root / "pack_comparison/selection_pack_view.json",
+        "control": run_root / "pack_comparison/control_record.json",
+    }
+    actual = {
+        "evaluation": evaluation_path.resolve(),
+        "view": selection_pack_view.resolve(),
+        "control": comparison_control_record.resolve(),
+    }
+    if actual != {key: value.resolve() for key, value in expected.items()}:
+        raise ValueError("formal selector inputs must use the exact same-run component paths")
+    evaluation_raw = actual["evaluation"].read_bytes()
+    view_raw = actual["view"].read_bytes()
+    control_raw = actual["control"].read_bytes()
+    evaluation = _parse_canonical(evaluation_raw, label="selection evaluation")
+    view = _parse_canonical(view_raw, label="selection pack view")
+    control = _parse_canonical(control_raw, label="comparison control record")
+    config_raw = config_path.read_bytes()
+    decision = select_candidate(
+        config=config,
+        evaluation=evaluation,
+        view=view,
+        view_raw=view_raw,
+        comparison_control=control,
+        evaluation_manifest_sha256=hashlib.sha256(evaluation_raw).hexdigest(),
+        raw_config_sha256=hashlib.sha256(config_raw).hexdigest(),
+        effective_config_sha256=hashlib.sha256(canonical_json_bytes(config)).hexdigest(),
+        selector_source_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+    )
+    component = run_root / "selection"
+    component.mkdir(parents=True, exist_ok=False)
+    output = component / "selection_decision.json"
+    decision_raw = canonical_json_bytes(decision)
+    output.write_bytes(decision_raw)
+    (component / "run_envelope.json").write_bytes(
+        canonical_json_bytes(
+            {
+                "artifact_kind": "idsafe_selection_run",
+                "decision_sha256": hashlib.sha256(decision_raw).hexdigest(),
+                "run_id": run_id,
+                "schema_version": 1,
+                "state": decision["state"],
+                "status": "pass",
+            }
+        )
+    )
+    return output
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
@@ -377,15 +491,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--comparison-control-record", type=Path, required=True)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--output-root", type=Path, required=True)
+    parser.add_argument(
+        "--config-lock",
+        type=Path,
+        default=PROJECT_ROOT / "configs/idsafe_candidate_config_lock.yaml",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
-    validate_selection_config(load_config(args.config), allow_unresolved=False)
-    raise RuntimeError(
-        "formal selection execution is enabled only after Task 10 freezes candidate-bound configs"
+    output = execute_selection(
+        config_path=args.config,
+        config_lock_path=args.config_lock,
+        evaluation_path=args.evaluation,
+        selection_pack_view=args.selection_pack_view,
+        comparison_control_record=args.comparison_control_record,
+        output_root=args.output_root,
+        run_id=args.run_id,
     )
+    print(json.dumps({"output": str(output), "run_id": args.run_id, "status": "pass"}, indent=2))
 
 
 if __name__ == "__main__":
