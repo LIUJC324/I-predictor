@@ -21,6 +21,22 @@ def load_health_check_module():
 
 
 class HealthCheckTest(unittest.TestCase):
+    def test_formal_output_is_scoped_to_one_run(self) -> None:
+        health_check = load_health_check_module()
+        output = health_check.resolve_output_path(
+            run_id="release-001",
+            output_root=Path("formal-root"),
+            output_json=None,
+        )
+        self.assertEqual(
+            output,
+            (Path("formal-root") / "release-001" / "health" / "health_check.json").resolve(),
+        )
+        with self.assertRaisesRegex(ValueError, "paired"):
+            health_check.resolve_output_path(
+                run_id="release-001", output_root=None, output_json=None
+            )
+
     def test_compile_python_includes_unit_tests(self) -> None:
         health_check = load_health_check_module()
         with patch.object(health_check.compileall, "compile_dir", return_value=True) as compile_dir:

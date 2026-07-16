@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import compileall
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -28,8 +29,29 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument("--device", type=str, default="auto", help="Device for full baseline comparison.")
     p.add_argument("--strict", action="store_true", help="Treat missing optional full-profile assets as failures.")
-    p.add_argument("--output-json", type=Path, default=PROJECT_ROOT / "outputs" / "diagnostics" / "health_check.json")
+    p.add_argument("--output-json", type=Path, default=None)
+    p.add_argument("--run-id", type=str, default=None)
+    p.add_argument("--output-root", type=Path, default=None)
     return p.parse_args()
+
+
+def resolve_output_path(
+    *,
+    run_id: str | None,
+    output_root: Path | None,
+    output_json: Path | None,
+) -> Path:
+    if bool(run_id) != bool(output_root):
+        raise ValueError("--run-id and --output-root must be paired")
+    if run_id:
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", run_id) is None:
+            raise ValueError("run_id must be one portable path component")
+        if output_json is not None:
+            raise ValueError("formal run output path is fixed; omit --output-json")
+        return output_root.resolve() / run_id / "health" / "health_check.json"
+    return (
+        output_json or PROJECT_ROOT / "outputs" / "diagnostics" / "health_check.json"
+    ).resolve()
 
 
 def run_subprocess(name: str, cmd: List[str]) -> Dict[str, Any]:
@@ -258,6 +280,11 @@ def multistream_stability_check(device: str) -> Dict[str, Any]:
 
 def main() -> None:
     args = parse_args()
+    output_json = resolve_output_path(
+        run_id=getattr(args, "run_id", None),
+        output_root=getattr(args, "output_root", None),
+        output_json=args.output_json,
+    )
     checks: List[Dict[str, Any]] = []
     checks.append(compile_python())
     checks.append(unit_test_check())
@@ -410,9 +437,9 @@ def main() -> None:
         "status": "failed" if failed else "ok",
         "checks": checks,
     }
-    args.output_json.resolve().parent.mkdir(parents=True, exist_ok=True)
-    args.output_json.resolve().write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(json.dumps({"status": report["status"], "output_json": str(args.output_json.resolve()), "checks": len(checks)}, ensure_ascii=False, indent=2))
+    output_json.parent.mkdir(parents=True, exist_ok=True)
+    output_json.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps({"status": report["status"], "output_json": str(output_json), "checks": len(checks)}, ensure_ascii=False, indent=2))
     if failed:
         raise SystemExit(1)
 

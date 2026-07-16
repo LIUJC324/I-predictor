@@ -710,6 +710,21 @@ class FaultConfigurationAndLifecycleTest(unittest.TestCase):
 
 
 class RunnerLifecycleAndOutputTest(unittest.TestCase):
+    def test_formal_outputs_are_scoped_to_one_run(self) -> None:
+        resolver = getattr(self.module, "resolve_output_paths", None)
+        self.assertIsNotNone(resolver)
+        root = Path("formal-root")
+        output_json, output_md = resolver(
+            run_id="release-001",
+            output_root=root,
+            output_json=None,
+            output_md=None,
+            default_dir=Path("legacy"),
+        )
+        expected = (root / "release-001" / "multistream_stability").resolve()
+        self.assertEqual(output_json, expected / "multistream_stability_report.json")
+        self.assertEqual(output_md, expected / "multistream_stability_report.md")
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.module = load_multistream_stability_module()

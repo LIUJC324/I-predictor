@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 
 import scripts.run_serving_regression_suite as serving_suite
 from scripts.run_serving_regression_suite import evaluate_scenario
@@ -46,6 +47,27 @@ def _summary(num_predictions: int) -> dict:
 
 
 class ServingRegressionSuiteTest(unittest.TestCase):
+    def test_formal_outputs_are_scoped_to_one_run(self) -> None:
+        root = Path("formal-root")
+        output_json, output_md = serving_suite.resolve_output_paths(
+            run_id="release-001",
+            output_root=root,
+            output_json=None,
+            output_md=None,
+            default_dir=Path("legacy"),
+        )
+        expected = (root / "release-001" / "serving_regression").resolve()
+        self.assertEqual(output_json, expected / "serving_regression_report.json")
+        self.assertEqual(output_md, expected / "serving_regression_report.md")
+        with self.assertRaisesRegex(ValueError, "paired"):
+            serving_suite.resolve_output_paths(
+                run_id="release-001",
+                output_root=None,
+                output_json=None,
+                output_md=None,
+                default_dir=Path("legacy"),
+            )
+
     def test_profile_command_uses_registry_without_direct_checkpoint(self) -> None:
         builder = getattr(serving_suite, "build_checkpoint_cli_args", None)
         self.assertIsNotNone(builder)

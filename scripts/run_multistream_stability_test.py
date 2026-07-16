@@ -8,6 +8,7 @@ import gc
 import hashlib
 import json
 import math
+import re
 import sys
 import time
 from collections import Counter
@@ -38,7 +39,35 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--cycles", type=int, default=None)
     parser.add_argument("--output-json", type=Path, default=None)
     parser.add_argument("--output-md", type=Path, default=None)
+    parser.add_argument("--run-id", type=str, default=None)
+    parser.add_argument("--output-root", type=Path, default=None)
     return parser.parse_args()
+
+
+def resolve_output_paths(
+    *,
+    run_id: str | None,
+    output_root: Path | None,
+    output_json: Path | None,
+    output_md: Path | None,
+    default_dir: Path,
+) -> tuple[Path, Path]:
+    if bool(run_id) != bool(output_root):
+        raise ValueError("--run-id and --output-root must be paired")
+    if run_id:
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", run_id) is None:
+            raise ValueError("run_id must be one portable path component")
+        if output_json is not None or output_md is not None:
+            raise ValueError("formal run output paths are fixed; omit output overrides")
+        component = output_root.resolve() / run_id / "multistream_stability"
+        return (
+            component / "multistream_stability_report.json",
+            component / "multistream_stability_report.md",
+        )
+    return (
+        (output_json or default_dir / "multistream_stability_report.json").resolve(),
+        (output_md or default_dir / "multistream_stability_report.md").resolve(),
+    )
 
 
 def _load_yaml(path: Path) -> Dict[str, Any]:
@@ -605,6 +634,8 @@ def _run_multistream_stability_unmanaged(
         max_mean_uncertainty=multistream.get("max_mean_uncertainty"),
         expected_checkpoint_id=multistream.get("expected_checkpoint_id"),
         allow_fallback=bool(multistream.get("allow_checkpoint_fallback", True)),
+        expected_evidence_contract=multistream.get("expected_evidence_contract"),
+        expected_lineage_contract=multistream.get("expected_lineage_contract"),
     )
     streams: dict[str, list[Any]] = {}
     source_sessions: dict[str, str] = {}
@@ -1265,12 +1296,13 @@ def main() -> None:
             "outputs/diagnostics/multistream_stability",
         )
     )
-    output_json = (
-        args.output_json or output_dir / "multistream_stability_report.json"
-    ).resolve()
-    output_md = (
-        args.output_md or output_dir / "multistream_stability_report.md"
-    ).resolve()
+    output_json, output_md = resolve_output_paths(
+        run_id=args.run_id,
+        output_root=args.output_root,
+        output_json=args.output_json,
+        output_md=args.output_md,
+        default_dir=output_dir,
+    )
     _write_report_outputs(report, output_json, output_md)
     print(
         json.dumps(

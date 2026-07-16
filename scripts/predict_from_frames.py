@@ -39,6 +39,12 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         default=PROJECT_ROOT / "configs" / "checkpoint_registry.yaml",
     )
+    p.add_argument("--expected-checkpoint-id", type=str, default=None)
+    p.add_argument(
+        "--allow-checkpoint-fallback",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+    )
     p.add_argument("--output", type=Path, required=True, help="Output prediction JSONL.")
     p.add_argument("--device", type=str, default="auto")
     p.add_argument(
@@ -108,6 +114,8 @@ def resolve_checkpoint_selection(args: argparse.Namespace) -> CheckpointSelectio
         tracker_type=args.tracker_type,
         coordinate_frame=str(args.coordinate_frame),
         max_mean_uncertainty=args.max_mean_uncertainty,
+        expected_checkpoint_id=args.expected_checkpoint_id,
+        allow_fallback=args.allow_checkpoint_fallback,
     )
 
 

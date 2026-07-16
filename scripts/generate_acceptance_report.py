@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,9 +18,34 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--output-json", type=Path, default=PROJECT_ROOT / "outputs" / "diagnostics" / "acceptance_report.json")
-    p.add_argument("--output-md", type=Path, default=PROJECT_ROOT / "outputs" / "diagnostics" / "acceptance_report.md")
+    p.add_argument("--output-json", type=Path, default=None)
+    p.add_argument("--output-md", type=Path, default=None)
+    p.add_argument("--run-id", type=str, default=None)
+    p.add_argument("--output-root", type=Path, default=None)
     return p.parse_args()
+
+
+def resolve_output_paths(
+    *,
+    run_id: str | None,
+    output_root: Path | None,
+    output_json: Path | None,
+    output_md: Path | None,
+) -> tuple[Path, Path]:
+    if bool(run_id) != bool(output_root):
+        raise ValueError("--run-id and --output-root must be paired")
+    if run_id:
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", run_id) is None:
+            raise ValueError("run_id must be one portable path component")
+        if output_json is not None or output_md is not None:
+            raise ValueError("formal run output paths are fixed; omit output overrides")
+        component = output_root.resolve() / run_id / "acceptance"
+        return component / "acceptance_report.json", component / "acceptance_report.md"
+    legacy = PROJECT_ROOT / "outputs" / "diagnostics"
+    return (
+        (output_json or legacy / "acceptance_report.json").resolve(),
+        (output_md or legacy / "acceptance_report.md").resolve(),
+    )
 
 
 def _load_json(path: Path) -> Dict[str, Any] | None:
@@ -1016,17 +1042,23 @@ def render_markdown(report: Dict[str, Any]) -> str:
 
 def main() -> None:
     args = parse_args()
+    output_json, output_md = resolve_output_paths(
+        run_id=args.run_id,
+        output_root=args.output_root,
+        output_json=args.output_json,
+        output_md=args.output_md,
+    )
     report = build_acceptance_report(PROJECT_ROOT)
-    args.output_json.resolve().parent.mkdir(parents=True, exist_ok=True)
-    args.output_json.resolve().write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    args.output_md.resolve().parent.mkdir(parents=True, exist_ok=True)
-    args.output_md.resolve().write_text(render_markdown(report), encoding="utf-8")
+    output_json.parent.mkdir(parents=True, exist_ok=True)
+    output_json.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    output_md.parent.mkdir(parents=True, exist_ok=True)
+    output_md.write_text(render_markdown(report), encoding="utf-8")
     print(
         json.dumps(
             {
                 "status": report["status"],
-                "output_json": str(args.output_json.resolve()),
-                "output_md": str(args.output_md.resolve()),
+                "output_json": str(output_json),
+                "output_md": str(output_md),
             },
             ensure_ascii=False,
             indent=2,

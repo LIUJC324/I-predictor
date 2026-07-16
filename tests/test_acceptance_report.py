@@ -154,6 +154,19 @@ def write_multistream_report(root: Path, payload: object) -> Path:
 
 
 class AcceptanceReportTest(unittest.TestCase):
+    def test_formal_outputs_are_scoped_to_one_run(self) -> None:
+        module = load_acceptance_module()
+        output_root = Path("formal-root")
+        output_json, output_md = module.resolve_output_paths(
+            run_id="release-001",
+            output_root=output_root,
+            output_json=None,
+            output_md=None,
+        )
+        expected = (output_root / "release-001" / "acceptance").resolve()
+        self.assertEqual(output_json, expected / "acceptance_report.json")
+        self.assertEqual(output_md, expected / "acceptance_report.md")
+
     def test_health_summary_requires_full_profile_and_all_named_gates(self) -> None:
         module = load_acceptance_module()
         required_names = [

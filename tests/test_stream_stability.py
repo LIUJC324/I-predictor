@@ -1,11 +1,25 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 
-from scripts.run_stream_stability_test import evaluate_stability
+from scripts.run_stream_stability_test import evaluate_stability, resolve_output_paths
 
 
 class StreamStabilityTest(unittest.TestCase):
+    def test_formal_outputs_are_scoped_to_one_run(self) -> None:
+        root = Path("formal-root")
+        output_json, output_md = resolve_output_paths(
+            run_id="release-001",
+            output_root=root,
+            output_json=None,
+            output_md=None,
+            default_dir=Path("legacy"),
+        )
+        expected = (root / "release-001" / "stream_stability").resolve()
+        self.assertEqual(output_json, expected / "stream_stability_report.json")
+        self.assertEqual(output_md, expected / "stream_stability_report.md")
+
     def test_accepts_bounded_memory_and_complete_processing(self) -> None:
         metrics = {
             "expected_frames": 1000,

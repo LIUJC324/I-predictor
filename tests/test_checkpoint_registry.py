@@ -44,6 +44,43 @@ def write_checkpoint(path: Path, *, future_steps: int = 5, agent_centric: bool =
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def idsafe_lineage_contract() -> dict[str, object]:
+    return {
+        "data_manifest_sha256": "b" * 64,
+        "merged_samples_sha256": "c" * 64,
+        "split_manifest_sha256": "d" * 64,
+        "candidate_config_lock_sha256": "e" * 64,
+        "tracker_contract": {
+            "tracker_type": "byte_track",
+            "adapter_version": "ultralytics_instance_scoped_ids_v2",
+            "backend_package": "ultralytics",
+            "backend_package_version": "8.4.37",
+            "assignment_package": "lap",
+            "assignment_package_min_version": "0.5.12",
+            "assignment_package_version": "0.5.13",
+            "byte_track_instance_scoped_ids": True,
+            "python_version": "3.11",
+        },
+        "artifacts": {
+            name: f"evidence/{name}.json"
+            for name in (
+                "candidate_bundle",
+                "candidate_index",
+                "input_provenance",
+                "pack_comparison",
+                "pack_comparison_control",
+                "selection_pack_view",
+                "data_manifest",
+                "merged_samples",
+                "split_manifest",
+                "candidate_config_lock",
+                "evaluation_manifest",
+                "selection_decision",
+            )
+        },
+    }
+
+
 def write_registry(
     path: Path,
     *,
@@ -52,6 +89,7 @@ def write_registry(
     fallback_path: Path,
     fallback_hash: str,
     primary_trackers: list[str] | None = None,
+    primary_evidence: dict[str, str] | None = None,
 ) -> None:
     payload = {
         "schema_version": 1,
@@ -105,10 +143,139 @@ def write_registry(
             }
         },
     }
+    if primary_evidence is not None:
+        payload["checkpoints"]["primary"]["evidence_contract"] = primary_evidence
+        payload["checkpoints"]["primary"]["lineage_contract"] = idsafe_lineage_contract()
+        payload["profiles"]["bytetrack"].update(
+            {"fallback": None, "allow_fallback": False}
+        )
     path.write_text(json.dumps(payload), encoding="utf-8")
 
 
 class CheckpointRegistryTest(unittest.TestCase):
+    def test_idsafe_evidence_contract_requires_exact_six_lowercase_hashes(self) -> None:
+        required = {
+            "pack_comparison_sha256",
+            "selection_pack_view_sha256",
+            "candidate_bundle_sha256",
+            "input_provenance_sha256",
+            "evaluation_manifest_sha256",
+            "selection_decision_sha256",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            primary = root / "primary.pt"
+            fallback = root / "fallback.pt"
+            registry_path = root / "registry.yaml"
+            write_registry(
+                registry_path,
+                primary_path=primary,
+                primary_hash=write_checkpoint(primary),
+                fallback_path=fallback,
+                fallback_hash=write_checkpoint(fallback),
+                primary_evidence={key: "a" * 64 for key in required},
+            )
+
+            registry = CheckpointRegistry.from_yaml(registry_path, project_root=root)
+            self.assertEqual(set(registry.checkpoints["primary"].evidence_contract), required)
+
+            for mutation in ("missing", "uppercase", "extra"):
+                payload = json.loads(registry_path.read_text(encoding="utf-8"))
+                evidence = payload["checkpoints"]["primary"]["evidence_contract"]
+                if mutation == "missing":
+                    evidence.pop("selection_decision_sha256")
+                elif mutation == "uppercase":
+                    evidence["selection_decision_sha256"] = "A" * 64
+                else:
+                    evidence["free_form_hash"] = "b" * 64
+                registry_path.write_text(json.dumps(payload), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "evidence_contract"):
+                    CheckpointRegistry.from_yaml(registry_path, project_root=root)
+                write_registry(
+                    registry_path,
+                    primary_path=primary,
+                    primary_hash=hashlib.sha256(primary.read_bytes()).hexdigest(),
+                    fallback_path=fallback,
+                    fallback_hash=hashlib.sha256(fallback.read_bytes()).hexdigest(),
+                    primary_evidence={key: "a" * 64 for key in required},
+                )
+
+    def test_idsafe_profile_must_be_primary_only_and_explicitly_forbid_fallback(self) -> None:
+        required = {
+            key: "a" * 64
+            for key in (
+                "pack_comparison_sha256",
+                "selection_pack_view_sha256",
+                "candidate_bundle_sha256",
+                "input_provenance_sha256",
+                "evaluation_manifest_sha256",
+                "selection_decision_sha256",
+            )
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            primary = root / "primary.pt"
+            fallback = root / "fallback.pt"
+            registry_path = root / "registry.yaml"
+            write_registry(
+                registry_path,
+                primary_path=primary,
+                primary_hash=write_checkpoint(primary),
+                fallback_path=fallback,
+                fallback_hash=write_checkpoint(fallback),
+                primary_evidence=required,
+            )
+            payload = json.loads(registry_path.read_text(encoding="utf-8"))
+            payload["profiles"]["bytetrack"]["fallback"] = "fallback"
+            registry_path.write_text(json.dumps(payload), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "idsafe.*fallback"):
+                CheckpointRegistry.from_yaml(registry_path, project_root=root)
+
+            payload["profiles"]["bytetrack"]["fallback"] = None
+            payload["profiles"]["bytetrack"]["allow_fallback"] = True
+            registry_path.write_text(json.dumps(payload), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "idsafe.*fallback"):
+                CheckpointRegistry.from_yaml(registry_path, project_root=root)
+
+    def test_idsafe_lineage_contract_is_mandatory_and_structural(self) -> None:
+        evidence = {
+            key: "a" * 64 for key in CheckpointRegistry.IDSAFE_EVIDENCE_FIELDS
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            primary = root / "primary.pt"
+            fallback = root / "fallback.pt"
+            registry_path = root / "registry.yaml"
+            write_registry(
+                registry_path,
+                primary_path=primary,
+                primary_hash=write_checkpoint(primary),
+                fallback_path=fallback,
+                fallback_hash=write_checkpoint(fallback),
+                primary_evidence=evidence,
+            )
+            payload = json.loads(registry_path.read_text(encoding="utf-8"))
+            payload["checkpoints"]["primary"].pop("lineage_contract")
+            registry_path.write_text(json.dumps(payload), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "lineage_contract"):
+                CheckpointRegistry.from_yaml(registry_path, project_root=root)
+
+            write_registry(
+                registry_path,
+                primary_path=primary,
+                primary_hash=hashlib.sha256(primary.read_bytes()).hexdigest(),
+                fallback_path=fallback,
+                fallback_hash=hashlib.sha256(fallback.read_bytes()).hexdigest(),
+                primary_evidence=evidence,
+            )
+            payload = json.loads(registry_path.read_text(encoding="utf-8"))
+            payload["checkpoints"]["primary"]["lineage_contract"]["artifacts"][
+                "selection_decision"
+            ] = "../escape.json"
+            registry_path.write_text(json.dumps(payload), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "lineage_contract"):
+                CheckpointRegistry.from_yaml(registry_path, project_root=root)
+
     def test_registry_is_part_of_public_prediction_api(self) -> None:
         self.assertIs(PublicCheckpointRegistry, CheckpointRegistry)
 
@@ -232,6 +399,31 @@ class CheckpointRegistryTest(unittest.TestCase):
     def test_checkpoint_registry_audit_script_exists(self) -> None:
         root = Path(__file__).resolve().parents[1]
         self.assertTrue((root / "scripts" / "audit_checkpoint_registry.py").is_file())
+
+    def test_checkpoint_registry_audit_formal_outputs_are_run_scoped(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        script_path = root / "scripts" / "audit_checkpoint_registry.py"
+        spec = importlib.util.spec_from_file_location("audit_checkpoint_registry_paths", script_path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        output_root = Path("formal-root")
+        output_json, output_md = module.resolve_output_paths(
+            run_id="release-001",
+            output_root=output_root,
+            output_json=None,
+            output_md=None,
+        )
+        expected = (output_root / "release-001" / "checkpoint_registry").resolve()
+        self.assertEqual(output_json, expected / "checkpoint_registry_audit.json")
+        self.assertEqual(output_md, expected / "checkpoint_registry_audit.md")
+        with self.assertRaisesRegex(ValueError, "paired"):
+            module.resolve_output_paths(
+                run_id=None,
+                output_root=output_root,
+                output_json=None,
+                output_md=None,
+            )
 
     def test_checkpoint_registry_audit_distinguishes_primary_and_fallback(self) -> None:
         root = Path(__file__).resolve().parents[1]

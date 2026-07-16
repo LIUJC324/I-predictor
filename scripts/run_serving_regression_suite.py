@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import math
 import subprocess
 import sys
@@ -27,7 +28,32 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--device", type=str, default=None)
     parser.add_argument("--output-json", type=Path, default=None)
     parser.add_argument("--output-md", type=Path, default=None)
+    parser.add_argument("--run-id", type=str, default=None)
+    parser.add_argument("--output-root", type=Path, default=None)
     return parser.parse_args()
+
+
+def resolve_output_paths(
+    *,
+    run_id: str | None,
+    output_root: Path | None,
+    output_json: Path | None,
+    output_md: Path | None,
+    default_dir: Path,
+) -> tuple[Path, Path]:
+    if bool(run_id) != bool(output_root):
+        raise ValueError("--run-id and --output-root must be paired")
+    if run_id:
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", run_id) is None:
+            raise ValueError("run_id must be one portable path component")
+        if output_json is not None or output_md is not None:
+            raise ValueError("formal run output paths are fixed; omit output overrides")
+        component = output_root.resolve() / run_id / "serving_regression"
+        return component / "serving_regression_report.json", component / "serving_regression_report.md"
+    return (
+        (output_json or default_dir / "serving_regression_report.json").resolve(),
+        (output_md or default_dir / "serving_regression_report.md").resolve(),
+    )
 
 
 def _load_yaml(path: Path) -> Dict[str, Any]:
@@ -57,12 +83,18 @@ def build_checkpoint_cli_args(suite: Dict[str, Any]) -> List[str]:
     registry = suite.get("checkpoint_registry")
     if not registry:
         raise ValueError("checkpoint_registry is required with checkpoint_profile")
-    return [
+    args = [
         "--checkpoint-profile",
         profile,
         "--checkpoint-registry",
         str(_resolve(registry)),
     ]
+    expected_checkpoint_id = suite.get("expected_checkpoint_id")
+    if expected_checkpoint_id:
+        args.extend(["--expected-checkpoint-id", str(expected_checkpoint_id)])
+    if not bool(suite.get("allow_checkpoint_fallback", True)):
+        args.append("--no-allow-checkpoint-fallback")
+    return args
 
 
 def resolve_suite_checkpoint(suite: Dict[str, Any]) -> RuntimeCheckpointSelection:
@@ -76,6 +108,8 @@ def resolve_suite_checkpoint(suite: Dict[str, Any]) -> RuntimeCheckpointSelectio
         max_mean_uncertainty=suite.get("max_mean_uncertainty"),
         expected_checkpoint_id=suite.get("expected_checkpoint_id"),
         allow_fallback=bool(suite.get("allow_checkpoint_fallback", True)),
+        expected_evidence_contract=suite.get("expected_evidence_contract"),
+        expected_lineage_contract=suite.get("expected_lineage_contract"),
     )
 
 
@@ -400,7 +434,12 @@ def _render_markdown(report: Dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def run_suite(config_path: Path, *, device_override: str | None = None) -> Dict[str, Any]:
+def run_suite(
+    config_path: Path,
+    *,
+    device_override: str | None = None,
+    output_dir_override: Path | None = None,
+) -> Dict[str, Any]:
     config_path = config_path.resolve()
     config = _load_yaml(config_path)
     suite = dict(config.get("suite") or {})
@@ -408,7 +447,11 @@ def run_suite(config_path: Path, *, device_override: str | None = None) -> Dict[
     if not suite or not scenarios:
         raise ValueError(f"config requires suite and scenarios: {config_path}")
     checkpoint_selection = resolve_suite_checkpoint(suite)
-    output_dir = _resolve(suite.get("output_dir", "outputs/diagnostics/serving_regression_suite"))
+    output_dir = (
+        output_dir_override.resolve()
+        if output_dir_override is not None
+        else _resolve(suite.get("output_dir", "outputs/diagnostics/serving_regression_suite"))
+    )
     output_dir.mkdir(parents=True, exist_ok=True)
     device = str(device_override or suite.get("device", "auto"))
     results = [
@@ -436,12 +479,21 @@ def run_suite(config_path: Path, *, device_override: str | None = None) -> Dict[
 
 def main() -> None:
     args = parse_args()
-    report = run_suite(args.config, device_override=args.device)
     config = _load_yaml(args.config.resolve())
     suite = dict(config.get("suite") or {})
     output_dir = _resolve(suite.get("output_dir", "outputs/diagnostics/serving_regression_suite"))
-    output_json = (args.output_json or output_dir / "serving_regression_report.json").resolve()
-    output_md = (args.output_md or output_dir / "serving_regression_report.md").resolve()
+    output_json, output_md = resolve_output_paths(
+        run_id=args.run_id,
+        output_root=args.output_root,
+        output_json=args.output_json,
+        output_md=args.output_md,
+        default_dir=output_dir,
+    )
+    report = run_suite(
+        args.config,
+        device_override=args.device,
+        output_dir_override=(output_json.parent / "scenarios") if args.run_id else None,
+    )
     output_json.parent.mkdir(parents=True, exist_ok=True)
     output_json.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     output_md.write_text(_render_markdown(report), encoding="utf-8")

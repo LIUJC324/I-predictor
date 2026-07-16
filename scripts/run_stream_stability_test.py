@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import re
 import sys
 import time
 from collections import Counter
@@ -30,7 +31,32 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--cycles", type=int, default=None)
     parser.add_argument("--output-json", type=Path, default=None)
     parser.add_argument("--output-md", type=Path, default=None)
+    parser.add_argument("--run-id", type=str, default=None)
+    parser.add_argument("--output-root", type=Path, default=None)
     return parser.parse_args()
+
+
+def resolve_output_paths(
+    *,
+    run_id: str | None,
+    output_root: Path | None,
+    output_json: Path | None,
+    output_md: Path | None,
+    default_dir: Path,
+) -> tuple[Path, Path]:
+    if bool(run_id) != bool(output_root):
+        raise ValueError("--run-id and --output-root must be paired")
+    if run_id:
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", run_id) is None:
+            raise ValueError("run_id must be one portable path component")
+        if output_json is not None or output_md is not None:
+            raise ValueError("formal run output paths are fixed; omit output overrides")
+        component = output_root.resolve() / run_id / "stream_stability"
+        return component / "stream_stability_report.json", component / "stream_stability_report.md"
+    return (
+        (output_json or default_dir / "stream_stability_report.json").resolve(),
+        (output_md or default_dir / "stream_stability_report.md").resolve(),
+    )
 
 
 def _load_yaml(path: Path) -> Dict[str, Any]:
@@ -147,6 +173,8 @@ def run_stability(
         max_mean_uncertainty=stability.get("max_mean_uncertainty"),
         expected_checkpoint_id=stability.get("expected_checkpoint_id"),
         allow_fallback=bool(stability.get("allow_checkpoint_fallback", True)),
+        expected_evidence_contract=stability.get("expected_evidence_contract"),
+        expected_lineage_contract=stability.get("expected_lineage_contract"),
     )
     checkpoint = checkpoint_selection.path
     frames_path = _resolve(stability["frames"])
@@ -315,8 +343,13 @@ def main() -> None:
     config = _load_yaml(args.config.resolve())
     stability = dict(config.get("stability") or {})
     output_dir = _resolve(stability.get("output_dir", "outputs/diagnostics/stream_stability"))
-    output_json = (args.output_json or output_dir / "stream_stability_report.json").resolve()
-    output_md = (args.output_md or output_dir / "stream_stability_report.md").resolve()
+    output_json, output_md = resolve_output_paths(
+        run_id=args.run_id,
+        output_root=args.output_root,
+        output_json=args.output_json,
+        output_md=args.output_md,
+        default_dir=output_dir,
+    )
     output_json.parent.mkdir(parents=True, exist_ok=True)
     output_json.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     output_md.write_text(_render_markdown(report), encoding="utf-8")
