@@ -718,6 +718,30 @@ class CompareMotionPacksTests(unittest.TestCase):
             self.assertEqual((run_root / "run_context.json").read_bytes(), context_raw)
             self.assertTrue((run_root / "pack_comparison/control_record.json").is_file())
 
+    def test_joins_release_parent_selection_context_without_rewriting_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = _make_fixture(Path(tmp))
+            run_root = fixture.output_root / "joined_release_run"
+            run_root.mkdir()
+            context = {
+                "artifact_kind": "idsafe_release_run_context",
+                "environment": {"python": "fixture"},
+                "mode": "selection_staging",
+                "run_id": "joined_release_run",
+                "schema_version": 1,
+                "source": _fake_git_state(),
+            }
+            context_raw = _write_json(run_root / "run_context.json", context)
+            with (
+                patch.object(comparison, "PROJECT_ROOT", fixture.root),
+                patch.object(comparison, "_capture_git_state", return_value=_fake_git_state()),
+            ):
+                comparison.main(
+                    fixture.cli(run_id="joined_release_run", owner="selection_staging")
+                )
+            self.assertEqual((run_root / "run_context.json").read_bytes(), context_raw)
+            self.assertTrue((run_root / "pack_comparison/control_record.json").is_file())
+
     def test_same_inputs_produce_identical_four_canonical_data_artifacts(self) -> None:
         with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
             left_fixture = _make_fixture(Path(first))

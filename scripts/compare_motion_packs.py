@@ -1639,9 +1639,36 @@ def _prepare_run_root(
             existing = _parse_canonical_json(context_snapshot.raw or b"", label="run context")
         except ValueError:
             existing = None
-        if type(existing) is dict and existing.get("owner_mode") != owner_mode:
-            raise ValueError("run_context owner_mode mismatch")
-        raise ValueError("run_context does not match current run/revision/dirty snapshot")
+        if type(existing) is dict and existing.get("artifact_kind") == "idsafe_release_run_context":
+            expected_mode = {
+                "authority_parent": "authority",
+                "selection_staging": "selection_staging",
+            }.get(owner_mode)
+            if expected_mode is None or existing.get("mode") != expected_mode:
+                raise ValueError("run_context owner_mode mismatch")
+            if (
+                set(existing)
+                != {
+                    "artifact_kind",
+                    "environment",
+                    "mode",
+                    "run_id",
+                    "schema_version",
+                    "source",
+                }
+                or existing.get("run_id") != run_id
+                or existing.get("schema_version") != 1
+                or type(existing.get("environment")) is not dict
+                or existing.get("source") != dict(git_state)
+            ):
+                raise ValueError(
+                    "run_context does not match current run/revision/dirty snapshot"
+                )
+            context_raw = context_snapshot.raw or b""
+        else:
+            if type(existing) is dict and existing.get("owner_mode") != owner_mode:
+                raise ValueError("run_context owner_mode mismatch")
+            raise ValueError("run_context does not match current run/revision/dirty snapshot")
     if (
         written_context_identity is not None
         and context_snapshot.binding.identity != written_context_identity
