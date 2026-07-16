@@ -1,6 +1,7 @@
 # Short target-domain finetune on the authenticated idsafe ByteTrack public-video v2 pack.
 # Build the formal split once, verify it, then train while preserving loaded weights and
-# restarting only the short-run schedule:
+# restarting only the short-run schedule. Formal provenance resolution may disable this
+# legacy-unbound resume when Task 4 requires a clean retrain:
 #   python scripts/train_motion_predictor.py --config configs/target_domain_finetune_public_v2_bytetrack_idsafe_v2.yaml --reinit-schedule
 project_name: i_predictor_public_video_v2_bytetrack_idsafe_v2
 seed: 42

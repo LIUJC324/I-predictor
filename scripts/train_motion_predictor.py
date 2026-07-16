@@ -2,13 +2,20 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
+import importlib.metadata
 import json
 import math
+import os
+import platform
 import random
+import re
 import sys
+from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime
 from collections import defaultdict
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -47,6 +54,14 @@ def parse_args() -> argparse.Namespace:
             "(fresh optimizer; use for finetune when checkpoint epoch would otherwise skip early epochs)."
         ),
     )
+    parser.add_argument("--run-id", type=str, default=None)
+    parser.add_argument("--output-root", type=Path, default=None)
+    parser.add_argument("--lineage-decision", type=Path, default=None)
+    parser.add_argument(
+        "--require-clean-source",
+        action="store_true",
+        help="Require a clean committed source revision for formal candidate training.",
+    )
     return parser.parse_args()
 
 
@@ -57,6 +72,806 @@ def load_config(path: Path) -> Dict:
         raise RuntimeError("train_motion_predictor.py requires PyYAML to read YAML configs.") from exc
     with path.open("r", encoding="utf-8") as fp:
         return yaml.safe_load(fp)
+
+
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+_RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+_EMPTY_DIRTY_SHA256 = hashlib.sha256(b"[]\n").hexdigest()
+
+
+def _canonical_json_bytes(payload: object) -> bytes:
+    return (
+        json.dumps(
+            payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+        + b"\n"
+    )
+
+
+def _strict_json(raw: bytes, *, label: str, canonical: bool = False) -> object:
+    def unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"{label} contains duplicate JSON key: {key}")
+            result[key] = value
+        return result
+
+    try:
+        value = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=unique_pairs,
+            parse_constant=lambda token: (_ for _ in ()).throw(ValueError(token)),
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        raise ValueError(f"invalid {label}: {exc}") from exc
+
+    def reject_nonfinite(item: object) -> None:
+        if isinstance(item, float) and not math.isfinite(item):
+            raise ValueError(f"{label} contains a non-finite number")
+        if type(item) is list:
+            for child in item:
+                reject_nonfinite(child)
+        elif type(item) is dict:
+            for child in item.values():
+                reject_nonfinite(child)
+
+    reject_nonfinite(value)
+    if canonical and _canonical_json_bytes(value) != raw:
+        raise ValueError(f"{label} is not canonical JSON")
+    return value
+
+
+def _strict_yaml(raw: bytes, *, label: str) -> dict[str, object]:
+    try:
+        import yaml
+    except ImportError as exc:
+        raise RuntimeError("formal training requires PyYAML") from exc
+
+    class UniqueSafeLoader(yaml.SafeLoader):
+        pass
+
+    def unique_mapping(
+        loader: yaml.SafeLoader,
+        node: yaml.nodes.MappingNode,
+        deep: bool = False,
+    ) -> dict[object, object]:
+        result: dict[object, object] = {}
+        for key_node, value_node in node.value:
+            key = loader.construct_object(key_node, deep=deep)
+            if key in result:
+                raise ValueError(f"{label} contains duplicate YAML key: {key!r}")
+            result[key] = loader.construct_object(value_node, deep=deep)
+        return result
+
+    UniqueSafeLoader.add_constructor(
+        yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+        unique_mapping,
+    )
+    try:
+        value = yaml.load(raw.decode("utf-8"), Loader=UniqueSafeLoader)
+    except (UnicodeDecodeError, yaml.YAMLError, TypeError, ValueError) as exc:
+        raise ValueError(f"invalid {label}: {exc}") from exc
+    if type(value) is not dict:
+        raise ValueError(f"{label} must decode to an object")
+    return dict(value)
+
+
+def _sha256(value: object, *, label: str) -> str:
+    if type(value) is not str or _SHA256_RE.fullmatch(value) is None:
+        raise ValueError(f"{label} must be a lowercase SHA-256")
+    return value
+
+
+def _exact_int(value: object, *, label: str, minimum: int = 0) -> int:
+    if type(value) is not int or value < minimum:
+        raise ValueError(f"{label} must be an exact integer >= {minimum}")
+    return value
+
+
+def _project_path(path: Path | str, *, project_root: Path, label: str) -> tuple[Path, str]:
+    candidate = Path(path)
+    absolute = Path(os.path.abspath(candidate if candidate.is_absolute() else project_root / candidate))
+    try:
+        relative = absolute.relative_to(project_root)
+    except ValueError as exc:
+        raise ValueError(f"{label} must stay under PROJECT_ROOT") from exc
+    logical = relative.as_posix()
+    if not logical or any(part in {"", ".", ".."} for part in relative.parts):
+        raise ValueError(f"{label} is not a portable project-relative path")
+    return absolute, logical
+
+
+def _require_plain_input(path: Path, *, label: str) -> None:
+    from src.prediction.idsafe_control_plane import _plain_file_ancestry
+
+    _plain_file_ancestry(path, label=label)
+
+
+def _digest_size(path: Path) -> tuple[str, int]:
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as fp:
+        while True:
+            chunk = fp.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
+
+
+def _record_for_file(
+    path: Path,
+    *,
+    logical_path: str,
+    schema: str,
+    row_count: int = 1,
+) -> dict[str, object]:
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as fp:
+        while True:
+            chunk = fp.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+            size += len(chunk)
+    return {
+        "logical_path": logical_path,
+        "row_count": row_count,
+        "schema": schema,
+        "sha256": digest.hexdigest(),
+        "size_bytes": size,
+    }
+
+
+def _verify_record(
+    actual: dict[str, object],
+    expected: object,
+    *,
+    label: str,
+    usage: str | None = None,
+) -> None:
+    if type(expected) is not dict:
+        raise ValueError(f"{label} record must be an object")
+    keys = {"logical_path", "row_count", "schema", "sha256", "size_bytes"}
+    if usage is not None:
+        keys.add("usage")
+    if set(expected) != keys:
+        raise ValueError(f"{label} record keys mismatch")
+    _sha256(expected["sha256"], label=f"{label}.sha256")
+    _exact_int(expected["row_count"], label=f"{label}.row_count")
+    _exact_int(expected["size_bytes"], label=f"{label}.size_bytes")
+    if usage is not None and expected["usage"] != usage:
+        raise ValueError(f"{label}.usage mismatch")
+    for key in ("logical_path", "sha256", "size_bytes", "row_count", "schema"):
+        if actual[key] != expected[key]:
+            raise ValueError(f"{label} {key} mismatch")
+
+
+def _summarize_split(path: Path, *, expected: object, usage: str) -> dict[str, object]:
+    if type(expected) is not dict:
+        raise ValueError(f"{usage} split record must be an object")
+    digest = hashlib.sha256()
+    size = 0
+    rows = 0
+    sessions: set[str] = set()
+    with path.open("rb") as fp:
+        for line_number, raw_line in enumerate(fp, start=1):
+            digest.update(raw_line)
+            size += len(raw_line)
+            if raw_line in {b"", b"\n"} or not raw_line.endswith(b"\n"):
+                raise ValueError(f"{usage} row {line_number} is not valid JSONL")
+            row = _strict_json(raw_line, label=f"{usage} row {line_number}")
+            if type(row) is not dict:
+                raise ValueError(f"{usage} row {line_number} must be an object")
+            session_id = row.get("session_id")
+            if type(session_id) is not str or not session_id.strip():
+                raise ValueError(f"{usage} row {line_number} has no session_id")
+            sessions.add(session_id)
+            rows += 1
+    actual = {
+        "logical_path": expected.get("logical_path"),
+        "row_count": rows,
+        "schema": "motion_prediction_samples_jsonl_v1",
+        "sha256": digest.hexdigest(),
+        "size_bytes": size,
+    }
+    _verify_record(actual, expected, label=f"{usage} split", usage=usage)
+    return {**dict(expected), "session_ids": sorted(sessions)}
+
+
+def _capture_git_state(project_root: Path) -> dict[str, object]:
+    from src.prediction.idsafe_control_plane import _git_state
+
+    return _git_state(project_root)
+
+
+def _dependency_versions() -> dict[str, object]:
+    torch = ensure_torch()
+
+    def required(distribution: str) -> str:
+        try:
+            value = importlib.metadata.version(distribution)
+        except importlib.metadata.PackageNotFoundError as exc:
+            raise RuntimeError(f"required dependency version unavailable: {distribution}") from exc
+        if not value:
+            raise RuntimeError(f"required dependency version unavailable: {distribution}")
+        return value
+
+    cudnn_version = torch.backends.cudnn.version()
+    return {
+        "cuda": str(torch.version.cuda) if torch.version.cuda is not None else "not_available",
+        "cudnn": str(cudnn_version) if cudnn_version is not None else "not_available",
+        "lap": required("lap"),
+        "numpy": required("numpy"),
+        "platform": platform.platform(),
+        "python": platform.python_version(),
+        "pyyaml": required("PyYAML"),
+        "torch": str(torch.__version__),
+        "ultralytics": required("ultralytics"),
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class FormalTrainingPlan:
+    bound_inputs: tuple[tuple[Path, str, int], ...]
+    component_dir: Path
+    effective_config: dict[str, object]
+    input_provenance: dict[str, object]
+    input_provenance_raw: bytes
+    lineage_transition: dict[str, str]
+    resume_path: Path | None
+    source_git_state: dict[str, object]
+
+
+def _formal_arguments(args: argparse.Namespace) -> bool:
+    values = (
+        getattr(args, "run_id", None),
+        getattr(args, "output_root", None),
+        getattr(args, "lineage_decision", None),
+        bool(getattr(args, "require_clean_source", False)),
+    )
+    present = [values[0] is not None, values[1] is not None, values[2] is not None, values[3]]
+    if any(present) and not all(present):
+        raise ValueError(
+            "formal training requires --run-id, --output-root, --lineage-decision and --require-clean-source together"
+        )
+    return all(present)
+
+
+def prepare_formal_training(
+    *,
+    args: argparse.Namespace,
+    cfg: dict[str, object],
+    config_raw: bytes,
+) -> FormalTrainingPlan:
+    """Authenticate formal inputs without opening the test JSONL."""
+
+    if not _formal_arguments(args):
+        raise ValueError("prepare_formal_training requires formal CLI arguments")
+    project_root = Path(os.path.abspath(PROJECT_ROOT))
+    run_id = args.run_id
+    if type(run_id) is not str or _RUN_ID_RE.fullmatch(run_id) is None or run_id in {".", ".."}:
+        raise ValueError("run_id is not portable")
+    output_root, _ = _project_path(args.output_root, project_root=project_root, label="output_root")
+    component_dir = output_root / run_id / "candidate"
+
+    config_path, config_logical = _project_path(args.config, project_root=project_root, label="config")
+    _require_plain_input(config_path, label="formal training config")
+    if config_path.read_bytes() != config_raw:
+        raise ValueError("config bytes drifted before formal preflight")
+    parsed_config = _strict_yaml(config_raw, label="formal training config")
+    if parsed_config != cfg:
+        raise ValueError("in-memory config differs from authenticated raw config")
+    if type(cfg) is not dict or type(cfg.get("data")) is not dict or type(cfg.get("model")) is not dict or type(cfg.get("train")) is not dict:
+        raise ValueError("formal config must contain data/model/train objects")
+    effective = deepcopy(cfg)
+    train_cfg = effective["train"]
+    data_cfg = effective["data"]
+    if args.device is not None:
+        train_cfg["device"] = args.device
+    if args.epochs is not None:
+        train_cfg["epochs"] = int(args.epochs)
+    if args.resume_from is not None:
+        train_cfg["resume_from"] = str(args.resume_from)
+
+    required_data = {
+        "train_samples_path",
+        "val_samples_path",
+        "split_manifest",
+        "data_version_manifest",
+        "pack_config",
+    }
+    if set(data_cfg) != required_data:
+        raise ValueError(
+            "formal data config must contain exactly train/val, split/data manifests and pack_config"
+        )
+
+    resolved: dict[str, tuple[Path, str]] = {}
+    for key in sorted(required_data):
+        absolute, logical = _project_path(data_cfg[key], project_root=project_root, label=f"data.{key}")
+        if not absolute.is_file():
+            raise FileNotFoundError(f"data.{key} does not exist: {logical}")
+        _require_plain_input(absolute, label=f"data.{key}")
+        resolved[key] = (absolute, logical)
+        data_cfg[key] = logical
+    _, component_logical = _project_path(component_dir, project_root=project_root, label="candidate component")
+    train_cfg["output_dir"] = component_logical
+
+    manifest_path, manifest_logical = resolved["data_version_manifest"]
+    split_path, split_logical = resolved["split_manifest"]
+    manifest_raw = manifest_path.read_bytes()
+    split_raw = split_path.read_bytes()
+    manifest = _strict_json(manifest_raw, label="data manifest", canonical=True)
+    split = _strict_json(split_raw, label="split manifest", canonical=True)
+    if type(manifest) is not dict or manifest.get("schema_version") != 2:
+        raise ValueError("data manifest must be schema v2")
+    if type(split) is not dict or split.get("artifact_kind") != "idsafe_motion_samples_split_manifest" or split.get("schema_version") != 1:
+        raise ValueError("split manifest schema mismatch")
+    if split.get("logical_root") != manifest.get("logical_root"):
+        raise ValueError("manifest logical roots mismatch")
+    manifest_actual = _record_for_file(
+        manifest_path,
+        logical_path="manifest.json",
+        schema="idsafe_motion_pack_manifest_v2",
+    )
+    _verify_record(manifest_actual, split.get("data_manifest"), label="split data manifest")
+    outputs = split.get("outputs")
+    if type(outputs) is not dict or set(outputs) != {"train", "val", "test"}:
+        raise ValueError("split outputs must contain train, val and test")
+
+    pack_root = manifest_path.parent
+    expected_split = pack_root / "splits" / "motion_samples_split_manifest.json"
+    if split_path.name != "manifest.json" and Path(os.path.abspath(split_path)) != Path(os.path.abspath(expected_split)):
+        raise ValueError("formal split manifest is outside its authenticated pack shape")
+    train_path, _ = resolved["train_samples_path"]
+    val_path, _ = resolved["val_samples_path"]
+    expected_train = pack_root / str(outputs["train"]["logical_path"])
+    expected_val = pack_root / str(outputs["val"]["logical_path"])
+    if Path(os.path.abspath(train_path)) != Path(os.path.abspath(expected_train)):
+        raise ValueError("train path differs from split manifest")
+    if Path(os.path.abspath(val_path)) != Path(os.path.abspath(expected_val)):
+        raise ValueError("val path differs from split manifest")
+    train_summary = _summarize_split(train_path, expected=outputs["train"], usage="train")
+    val_summary = _summarize_split(val_path, expected=outputs["val"], usage="val")
+
+    sessions = split.get("sessions")
+    if type(sessions) is not list:
+        raise ValueError("split sessions must be a list")
+    session_sets: dict[str, set[str]] = {"train": set(), "val": set(), "test": set()}
+    for item in sessions:
+        if type(item) is not dict:
+            raise ValueError("split session must be an object")
+        usage = item.get("usage")
+        session_id = item.get("session_id")
+        if usage in session_sets and type(session_id) is str:
+            if session_id in set().union(*session_sets.values()):
+                raise ValueError("split session is duplicated")
+            session_sets[usage].add(session_id)
+    if set(train_summary["session_ids"]) != session_sets["train"]:
+        raise ValueError("train session set differs from split manifest")
+    if set(val_summary["session_ids"]) != session_sets["val"]:
+        raise ValueError("val session set differs from split manifest")
+    if session_sets["train"] & session_sets["val"] or session_sets["train"] & session_sets["test"] or session_sets["val"] & session_sets["test"]:
+        raise ValueError("train/val/test session sets must be disjoint")
+
+    test_reference = outputs["test"]
+    _verify_record(
+        {key: test_reference[key] for key in ("logical_path", "row_count", "schema", "sha256", "size_bytes")},
+        test_reference,
+        label="test reference",
+        usage="test",
+    )
+    if type(manifest.get("tracker_contract")) is not dict:
+        raise ValueError("data manifest tracker contract is missing")
+
+    pack_config_path, pack_config_logical = resolved["pack_config"]
+    pack_config_actual = _record_for_file(
+        pack_config_path,
+        logical_path=pack_config_logical,
+        schema="source_pack_config_yaml_v1",
+    )
+    _verify_record(pack_config_actual, split.get("pack_config"), label="pack config")
+    source_pack = manifest.get("source_pack")
+    if type(source_pack) is not dict or source_pack.get("config") != split.get("pack_config"):
+        raise ValueError("data manifest source pack binding mismatch")
+
+    lineage_path, lineage_logical = _project_path(
+        args.lineage_decision, project_root=project_root, label="lineage decision"
+    )
+    _require_plain_input(lineage_path, label="initial lineage state")
+    lineage_raw = lineage_path.read_bytes()
+    lineage_payload = _strict_json(lineage_raw, label="initial lineage state", canonical=True)
+    from src.prediction.idsafe_lineage import validate_initial_lineage_state, validate_transition
+
+    lineage = validate_initial_lineage_state(lineage_payload)
+    if lineage["data_manifest_sha256"] != hashlib.sha256(manifest_raw).hexdigest():
+        raise ValueError("lineage data manifest SHA-256 mismatch")
+    if lineage["split_manifest_sha256"] != hashlib.sha256(split_raw).hexdigest():
+        raise ValueError("lineage split manifest SHA-256 mismatch")
+
+    pretraining_index_path = (
+        project_root / "outputs" / "idsafe_pretraining" / "pack_comparison_index.json"
+    )
+    _require_plain_input(pretraining_index_path, label="pretraining comparison index")
+    pretraining_index_raw = pretraining_index_path.read_bytes()
+    pretraining_index = _strict_json(
+        pretraining_index_raw,
+        label="pretraining comparison index",
+        canonical=True,
+    )
+    if type(pretraining_index) is not dict or set(pretraining_index) != {
+        "artifact_kind",
+        "control_record",
+        "initial_lineage_state",
+        "pack_comparison",
+        "schema_version",
+        "selection_pack_view",
+    }:
+        raise ValueError("pretraining comparison index schema mismatch")
+    if (
+        pretraining_index["artifact_kind"] != "idsafe_pack_comparison_index"
+        or pretraining_index["schema_version"] != 1
+    ):
+        raise ValueError("pretraining comparison index header mismatch")
+    index_lineage = pretraining_index["initial_lineage_state"]
+    if type(index_lineage) is not dict or set(index_lineage) != {
+        "logical_path", "row_count", "schema", "sha256", "size_bytes"
+    }:
+        raise ValueError("pretraining index lineage record schema mismatch")
+    lineage_parts = PurePosixPath(str(index_lineage["logical_path"])).parts
+    if (
+        len(lineage_parts) != 4
+        or lineage_parts[0] != "runs"
+        or lineage_parts[2:] != ("pack_comparison", "initial_lineage_state.json")
+        or any(part in {"", ".", ".."} or "\\" in part or ":" in part for part in lineage_parts)
+    ):
+        raise ValueError("pretraining index lineage path is outside the fixed run shape")
+    expected_lineage_path = project_root / "outputs" / "idsafe_pretraining" / str(
+        index_lineage["logical_path"]
+    )
+    if Path(os.path.abspath(expected_lineage_path)) != Path(os.path.abspath(lineage_path)):
+        raise ValueError("lineage decision is not authorized by the pretraining index")
+    lineage_actual = _record_for_file(
+        lineage_path,
+        logical_path=str(index_lineage["logical_path"]),
+        schema="idsafe_initial_lineage_state_v1",
+    )
+    _verify_record(lineage_actual, index_lineage, label="pretraining index lineage")
+    transition = validate_transition(
+        lineage["initial_state"], "candidate_trained_selection_required"
+    )
+
+    git_state = _capture_git_state(project_root)
+    if bool(git_state.get("git_dirty")):
+        raise ValueError("formal training requires a clean source revision")
+    if git_state.get("git_dirty_paths") != [] or git_state.get("git_dirty_content_sha256") != _EMPTY_DIRTY_SHA256:
+        raise ValueError("clean git source metadata is inconsistent")
+
+    runtime_versions = _dependency_versions()
+    tracker_contract = manifest["tracker_contract"]
+    if (
+        runtime_versions["ultralytics"] != tracker_contract.get("backend_package_version")
+        or runtime_versions["lap"] != tracker_contract.get("assignment_package_version")
+        or ".".join(str(runtime_versions["python"]).split(".")[:2])
+        != tracker_contract.get("python_version")
+    ):
+        raise ValueError("runtime dependency versions differ from the tracker contract")
+
+    resume_path: Path | None = None
+    resume_input_path: Path | None = None
+    resume_record: dict[str, object] | None = None
+    resume_embedded: dict[str, object] | None = None
+    resume_resolution = "not_requested"
+    resume_raw = train_cfg.get("resume_from")
+    if resume_raw:
+        resume_input_path, resume_logical = _project_path(
+            resume_raw, project_root=project_root, label="resume checkpoint"
+        )
+        if not resume_input_path.is_file():
+            raise FileNotFoundError(f"resume checkpoint does not exist: {resume_logical}")
+        _require_plain_input(resume_input_path, label="resume checkpoint")
+        resume_record = _record_for_file(
+            resume_input_path,
+            logical_path=resume_logical,
+            schema="motion_predictor_checkpoint_pt_v1",
+        )
+        disable_legacy_resume = (
+            args.resume_from is None
+            and lineage["initial_state"] == "data_changed_retrain_required"
+            and lineage["legacy_checkpoint_input_provenance"] == "legacy_unbound"
+        )
+        if disable_legacy_resume:
+            train_cfg["resume_from"] = None
+            resume_resolution = "disabled_data_changed_legacy_unbound"
+        else:
+            checkpoint = ensure_torch().load(
+                resume_input_path, map_location="cpu", weights_only=False
+            )
+            if type(checkpoint) is not dict or type(checkpoint.get("training_provenance")) is not dict:
+                raise ValueError("formal resume checkpoint is missing embedded training provenance")
+            embedded_sha = checkpoint.get("input_provenance_sha256")
+            _sha256(embedded_sha, label="resume input provenance SHA-256")
+            resume_embedded = {
+                "input_provenance_sha256": embedded_sha,
+                "training_provenance": checkpoint["training_provenance"],
+            }
+            train_cfg["resume_from"] = resume_logical
+            resume_path = resume_input_path
+            resume_resolution = "enabled_verified_provenance"
+    else:
+        train_cfg["resume_from"] = None
+
+    effective_raw = _canonical_json_bytes(effective)
+    input_provenance: dict[str, object] = {
+        "artifact_kind": "idsafe_training_input_provenance",
+        "command": list(sys.argv),
+        "config": {
+            "effective_config": deepcopy(effective),
+            "effective_config_sha256": hashlib.sha256(effective_raw).hexdigest(),
+            "logical_path": config_logical,
+            "raw_sha256": hashlib.sha256(config_raw).hexdigest(),
+            "size_bytes": len(config_raw),
+        },
+        "contracts": {
+            "coordinate": {
+                "agent_centric": bool(data_cfg.get("agent_centric", False)),
+                "coordinate_frame": str(data_cfg.get("coordinate_frame", "pixel")),
+            },
+            "data": {
+                "logical_root": manifest["logical_root"],
+                "motion_schema": "motion_prediction_samples_jsonl_v1",
+            },
+            "model": deepcopy(effective["model"]),
+            "tracker": deepcopy(manifest["tracker_contract"]),
+        },
+        "data": {
+            "data_manifest": {
+                **manifest_actual,
+                "logical_path": manifest_logical,
+            },
+            "split_manifest": _record_for_file(
+                split_path,
+                logical_path=split_logical,
+                schema="idsafe_motion_samples_split_manifest_v1",
+            ),
+            "test_policy": {
+                "mode": "manifest_reference_only",
+                "rows_decoded": False,
+            },
+            "test_reference": dict(test_reference),
+            "train": train_summary,
+            "val": val_summary,
+        },
+        "lineage": {
+            "decision": lineage,
+            "decision_record": _record_for_file(
+                lineage_path,
+                logical_path=lineage_logical,
+                schema="idsafe_initial_lineage_state_v1",
+            ),
+            "transition": transition,
+        },
+        "resume": {
+            "checkpoint": resume_record,
+            "embedded_provenance": resume_embedded,
+            "reinit_schedule": bool(args.reinit_schedule),
+            "resolution": resume_resolution,
+        },
+        "runtime": runtime_versions,
+        "schema_version": 1,
+        "source": dict(git_state),
+    }
+    input_raw = _canonical_json_bytes(input_provenance)
+    bound_paths = [
+        config_path,
+        manifest_path,
+        split_path,
+        train_path,
+        val_path,
+        pack_config_path,
+        lineage_path,
+        pretraining_index_path,
+    ]
+    if resume_input_path is not None:
+        bound_paths.append(resume_input_path)
+    bound_inputs = tuple(
+        (path, *_digest_size(path)) for path in bound_paths
+    )
+    return FormalTrainingPlan(
+        bound_inputs=bound_inputs,
+        component_dir=component_dir,
+        effective_config=effective,
+        input_provenance=input_provenance,
+        input_provenance_raw=input_raw,
+        lineage_transition=transition,
+        resume_path=resume_path,
+        source_git_state=dict(git_state),
+    )
+
+
+def build_checkpoint_payload(
+    *,
+    model_state_dict: object,
+    optimizer_state_dict: object,
+    config: dict[str, object],
+    epoch: int,
+    metrics: dict[str, object],
+    best_fde: float,
+    history: list[object],
+    training_provenance: dict[str, object] | None = None,
+    input_provenance_sha256: str | None = None,
+) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "best_fde": best_fde,
+        "config": config,
+        "epoch": epoch,
+        "history": history,
+        "metrics": metrics,
+        "model_state_dict": model_state_dict,
+        "optimizer_state_dict": optimizer_state_dict,
+    }
+    if training_provenance is not None or input_provenance_sha256 is not None:
+        if type(training_provenance) is not dict:
+            raise ValueError("formal checkpoint requires training_provenance")
+        digest = _sha256(input_provenance_sha256, label="input provenance SHA-256")
+        if hashlib.sha256(_canonical_json_bytes(training_provenance)).hexdigest() != digest:
+            raise ValueError("training provenance bytes do not match input provenance SHA-256")
+        payload["training_provenance"] = training_provenance
+        payload["input_provenance_sha256"] = digest
+    return payload
+
+
+def _bundle_object(path: Path, logical_path: str) -> dict[str, object]:
+    record = _record_for_file(
+        path,
+        logical_path=logical_path,
+        schema="candidate_bundle_object_v1",
+    )
+    return {
+        "logical_path": logical_path,
+        "sha256": record["sha256"],
+        "size_bytes": record["size_bytes"],
+    }
+
+
+def write_candidate_bundle(
+    candidate_dir: Path,
+    *,
+    input_provenance_sha256: str,
+    transition: dict[str, str],
+    best_metrics: dict[str, object],
+) -> dict[str, object]:
+    candidate_dir = Path(candidate_dir)
+    input_path = candidate_dir / "input_provenance.json"
+    best_path = candidate_dir / "best.pt"
+    last_path = candidate_dir / "last.pt"
+    for path in (input_path, best_path, last_path):
+        if not path.is_file():
+            raise FileNotFoundError(f"candidate object missing: {path.name}")
+    _sha256(input_provenance_sha256, label="input provenance SHA-256")
+    input_raw = input_path.read_bytes()
+    if hashlib.sha256(input_raw).hexdigest() != input_provenance_sha256:
+        raise ValueError("input provenance SHA-256 mismatch")
+    from src.prediction.idsafe_lineage import validate_transition
+
+    checked_transition = validate_transition(
+        transition.get("from_state"), transition.get("to_state")
+    )
+    if checked_transition["to_state"] != "candidate_trained_selection_required":
+        raise ValueError("candidate bundle transition target mismatch")
+    best_record = _bundle_object(best_path, "best.pt")
+    last_record = _bundle_object(last_path, "last.pt")
+    input_record = _bundle_object(input_path, "input_provenance.json")
+    checkpoint_id = f"public_v2_bytetrack_idsafe_v2_{str(best_record['sha256'])[:12]}"
+    manifest: dict[str, object] = {
+        "artifact_kind": "idsafe_candidate_bundle_manifest",
+        "best_checkpoint": best_record,
+        "best_metrics": best_metrics,
+        "checkpoint_id": checkpoint_id,
+        "input_provenance": input_record,
+        "last_checkpoint": last_record,
+        "lineage_transition": checked_transition,
+        "schema_version": 1,
+        "state": "candidate_trained_selection_required",
+    }
+    manifest_path = candidate_dir / "candidate_bundle_manifest.json"
+    if manifest_path.exists():
+        raise FileExistsError("candidate bundle manifest already exists")
+    manifest_raw = _canonical_json_bytes(manifest)
+    manifest_path.write_bytes(manifest_raw)
+    objects = sorted(
+        (
+            _bundle_object(manifest_path, "candidate_bundle_manifest.json"),
+            input_record,
+            best_record,
+            last_record,
+        ),
+        key=lambda item: str(item["logical_path"]),
+    )
+    digest_payload = {
+        "candidate_bundle_manifest_sha256": hashlib.sha256(manifest_raw).hexdigest(),
+        "objects": objects,
+        "schema_version": 1,
+    }
+    candidate_digest = hashlib.sha256(_canonical_json_bytes(digest_payload)).hexdigest()
+    envelope = {
+        "artifact_kind": "idsafe_candidate_sealed_bundle_envelope",
+        "candidate_bundle_sha256": candidate_digest,
+        "digest_payload": digest_payload,
+        "schema_version": 1,
+    }
+    envelope_path = candidate_dir / "sealed_bundle_envelope.json"
+    envelope_raw = _canonical_json_bytes(envelope)
+    envelope_path.write_bytes(envelope_raw)
+    control = {
+        "artifact_kind": "idsafe_candidate_control_record",
+        "candidate_bundle_sha256": candidate_digest,
+        "candidate_bundle_manifest": _bundle_object(
+            manifest_path, "candidate_bundle_manifest.json"
+        ),
+        "input_provenance": input_record,
+        "sealed_bundle_envelope": _bundle_object(
+            envelope_path, "sealed_bundle_envelope.json"
+        ),
+        "schema_version": 1,
+        "status": "pass",
+    }
+    (candidate_dir / "control_record.json").write_bytes(_canonical_json_bytes(control))
+    return manifest
+
+
+def verify_candidate_bundle(candidate_dir: Path) -> dict[str, object]:
+    candidate_dir = Path(candidate_dir)
+    manifest_raw = (candidate_dir / "candidate_bundle_manifest.json").read_bytes()
+    manifest = _strict_json(manifest_raw, label="candidate bundle manifest", canonical=True)
+    if type(manifest) is not dict or "candidate_bundle_sha256" in manifest:
+        raise ValueError("candidate bundle manifest schema/self-hash mismatch")
+    envelope_raw = (candidate_dir / "sealed_bundle_envelope.json").read_bytes()
+    envelope = _strict_json(envelope_raw, label="sealed bundle envelope", canonical=True)
+    if type(envelope) is not dict or set(envelope) != {
+        "artifact_kind", "candidate_bundle_sha256", "digest_payload", "schema_version"
+    }:
+        raise ValueError("sealed bundle envelope schema mismatch")
+    payload = envelope["digest_payload"]
+    if type(payload) is not dict or set(payload) != {
+        "candidate_bundle_manifest_sha256", "objects", "schema_version"
+    }:
+        raise ValueError("candidate bundle digest payload schema mismatch")
+    expected_digest = hashlib.sha256(_canonical_json_bytes(payload)).hexdigest()
+    if envelope["candidate_bundle_sha256"] != expected_digest:
+        raise ValueError("candidate bundle digest mismatch")
+    expected_names = {
+        "best.pt", "candidate_bundle_manifest.json", "input_provenance.json", "last.pt"
+    }
+    objects = payload["objects"]
+    if type(objects) is not list or {item.get("logical_path") for item in objects if type(item) is dict} != expected_names:
+        raise ValueError("candidate bundle object inventory mismatch")
+    for record in objects:
+        if type(record) is not dict or set(record) != {"logical_path", "sha256", "size_bytes"}:
+            raise ValueError("candidate bundle object record schema mismatch")
+        logical = record["logical_path"]
+        if type(logical) is not str or Path(logical).name != logical:
+            raise ValueError("candidate bundle object path mismatch")
+        actual = _bundle_object(candidate_dir / logical, logical)
+        if actual != record:
+            raise ValueError(f"candidate object {logical} SHA-256/size mismatch")
+    if payload["candidate_bundle_manifest_sha256"] != hashlib.sha256(manifest_raw).hexdigest():
+        raise ValueError("candidate bundle manifest SHA-256 mismatch")
+    control = _strict_json(
+        (candidate_dir / "control_record.json").read_bytes(),
+        label="candidate control record",
+        canonical=True,
+    )
+    if type(control) is not dict or control.get("candidate_bundle_sha256") != expected_digest:
+        raise ValueError("candidate control record digest mismatch")
+    return envelope
 
 
 def set_seed(seed: int) -> None:
@@ -481,15 +1296,43 @@ def load_resume_checkpoint(torch, resume_path: Path, model, optimizer) -> Tuple[
 
 def main() -> None:
     args = parse_args()
-    cfg = load_config(args.config.resolve())
+    config_path = args.config.resolve()
+    config_raw = config_path.read_bytes()
+    cfg = load_config(config_path)
+    if type(cfg) is not dict:
+        raise ValueError("training config must be a mapping")
     cfg.setdefault("train", {})
-    if args.device is not None:
-        cfg["train"]["device"] = args.device
-    if args.epochs is not None:
-        cfg["train"]["epochs"] = int(args.epochs)
-    if args.resume_from is not None:
-        cfg["train"]["resume_from"] = str(args.resume_from)
     torch = ensure_torch()
+
+    formal_mode = _formal_arguments(args)
+    formal_plan: FormalTrainingPlan | None = None
+    if formal_mode:
+        formal_plan = prepare_formal_training(args=args, cfg=cfg, config_raw=config_raw)
+        cfg = deepcopy(formal_plan.effective_config)
+        for split_key in ("train_samples_path", "val_samples_path"):
+            cfg["data"][split_key] = str(
+                Path(os.path.abspath(PROJECT_ROOT / cfg["data"][split_key]))
+            )
+        run_root = formal_plan.component_dir.parent
+        run_root.parent.mkdir(parents=True, exist_ok=True)
+        run_root.mkdir(exist_ok=False)
+        formal_plan.component_dir.mkdir(exist_ok=False)
+        run_dir = formal_plan.component_dir
+        provenance_path = run_dir / "input_provenance.json"
+        with provenance_path.open("xb") as fp:
+            fp.write(formal_plan.input_provenance_raw)
+            fp.flush()
+            os.fsync(fp.fileno())
+    else:
+        if args.device is not None:
+            cfg["train"]["device"] = args.device
+        if args.epochs is not None:
+            cfg["train"]["epochs"] = int(args.epochs)
+        if args.resume_from is not None:
+            cfg["train"]["resume_from"] = str(args.resume_from)
+        run_dir = ensure_run_dir(
+            Path(cfg["train"].get("output_dir", PROJECT_ROOT / "outputs" / "train_runs"))
+        )
 
     from torch.utils.data import DataLoader
 
@@ -557,9 +1400,12 @@ def main() -> None:
             scaler = torch.amp.GradScaler("cuda", enabled=True)
         else:
             scaler = torch.cuda.amp.GradScaler(enabled=True)
-    resume_path = resolve_resume_path(args=args, train_cfg=train_cfg)
+    resume_path = (
+        formal_plan.resume_path
+        if formal_plan is not None
+        else resolve_resume_path(args=args, train_cfg=train_cfg)
+    )
 
-    run_dir = ensure_run_dir(Path(train_cfg.get("output_dir", PROJECT_ROOT / "outputs" / "train_runs")))
     write_json(run_dir / "resolved_config.json", cfg)
     metrics_jsonl_path, metrics_csv_path = init_metric_log_files(run_dir)
     text_log_path = init_text_log(run_dir)
@@ -839,15 +1685,23 @@ def main() -> None:
                 tb_writer.add_scalar("val/cv_fde", float(eval_metrics["cv_fde"]), epoch)
         emit_log(text_log_path=text_log_path, payload=epoch_row)
 
-        checkpoint_payload = {
-            "model_state_dict": model.state_dict(),
-            "optimizer_state_dict": optimizer.state_dict(),
-            "config": cfg,
-            "epoch": epoch,
-            "metrics": eval_metrics,
-            "best_fde": best_fde,
-            "history": history,
-        }
+        formal_provenance = None if formal_plan is None else formal_plan.input_provenance
+        formal_provenance_sha256 = (
+            None
+            if formal_plan is None
+            else hashlib.sha256(formal_plan.input_provenance_raw).hexdigest()
+        )
+        checkpoint_payload = build_checkpoint_payload(
+            model_state_dict=model.state_dict(),
+            optimizer_state_dict=optimizer.state_dict(),
+            config=cfg,
+            epoch=epoch,
+            metrics=eval_metrics,
+            best_fde=best_fde,
+            history=history,
+            training_provenance=formal_provenance,
+            input_provenance_sha256=formal_provenance_sha256,
+        )
 
         if eval_metrics["fde"] < best_fde:
             best_fde = eval_metrics["fde"]
@@ -909,6 +1763,66 @@ def main() -> None:
     )
     if tb_writer is not None:
         tb_writer.close()
+
+    if formal_plan is not None:
+        input_sha256 = hashlib.sha256(formal_plan.input_provenance_raw).hexdigest()
+        if (run_dir / "input_provenance.json").read_bytes() != formal_plan.input_provenance_raw:
+            raise RuntimeError("input provenance changed after optimizer creation")
+        for path, expected_sha256, expected_size in formal_plan.bound_inputs:
+            actual_sha256, actual_size = _digest_size(path)
+            if actual_sha256 != expected_sha256 or actual_size != expected_size:
+                raise RuntimeError(f"formal input drifted during training: {path}")
+        terminal_git_state = _capture_git_state(Path(os.path.abspath(PROJECT_ROOT)))
+        if terminal_git_state != formal_plan.source_git_state:
+            raise RuntimeError("source git state changed during formal training")
+        for checkpoint_name in ("best.pt", "last.pt"):
+            checkpoint_path = run_dir / checkpoint_name
+            if not checkpoint_path.is_file():
+                raise RuntimeError(f"formal training did not produce {checkpoint_name}")
+            checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+            if (
+                type(checkpoint) is not dict
+                or checkpoint.get("training_provenance") != formal_plan.input_provenance
+                or checkpoint.get("input_provenance_sha256") != input_sha256
+            ):
+                raise RuntimeError(f"{checkpoint_name} embedded provenance mismatch")
+        manifest = write_candidate_bundle(
+            run_dir,
+            input_provenance_sha256=input_sha256,
+            transition=formal_plan.lineage_transition,
+            best_metrics={
+                "best_fde": best_fde,
+                "epochs_ran": epochs_ran,
+                "stopped_early_at_epoch": stopped_early_at,
+            },
+        )
+        envelope = verify_candidate_bundle(run_dir)
+        run_envelope = {
+            "artifact_kind": "idsafe_candidate_training_run_envelope",
+            "candidate_bundle_sha256": envelope["candidate_bundle_sha256"],
+            "command": list(sys.argv),
+            "component": "candidate",
+            "git_dirty": False,
+            "git_revision": formal_plan.source_git_state["git_revision"],
+            "input_provenance_sha256": input_sha256,
+            "run_id": args.run_id,
+            "schema_version": 1,
+            "status": "pass",
+        }
+        (run_dir / "run_envelope.json").write_bytes(_canonical_json_bytes(run_envelope))
+        print(
+            json.dumps(
+                {
+                    "candidate_bundle_sha256": envelope["candidate_bundle_sha256"],
+                    "checkpoint_id": manifest["checkpoint_id"],
+                    "component": str(run_dir),
+                    "status": "pass",
+                    "test_rows_decoded": False,
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+        )
 
 
 if __name__ == "__main__":

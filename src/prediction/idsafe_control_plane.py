@@ -9,6 +9,7 @@ chain and publish a small, non-authoritative pointer.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import os
@@ -69,6 +70,11 @@ _SCHEMAS = {
     "initial": "idsafe_initial_lineage_state_v1",
     "control": "idsafe_pack_comparison_control_record_v1",
     "index": "idsafe_pack_comparison_index_v1",
+    "candidate_manifest": "idsafe_candidate_bundle_manifest_v1",
+    "candidate_provenance": "idsafe_training_input_provenance_v1",
+    "candidate_envelope": "idsafe_candidate_sealed_bundle_envelope_v1",
+    "candidate_control": "idsafe_candidate_control_record_v1",
+    "candidate_index": "idsafe_candidate_index_v1",
 }
 
 
@@ -501,6 +507,34 @@ def _record_for_bytes(logical_path: str, raw: bytes, schema: str) -> dict[str, A
         "row_count": 1,
         "schema": schema,
     }
+
+
+def _bundle_record_for_bytes(logical_path: str, raw: bytes) -> dict[str, Any]:
+    _portable_path(logical_path, label="candidate bundle logical path")
+    return {
+        "logical_path": logical_path,
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "size_bytes": len(raw),
+    }
+
+
+def _candidate_object_record(
+    value: object,
+    *,
+    label: str,
+    logical_path: str | None = None,
+) -> dict[str, Any]:
+    record = _exact_dict(
+        value,
+        {"logical_path", "sha256", "size_bytes"},
+        label=label,
+    )
+    logical = _portable_path(record["logical_path"], label=f"{label}.logical_path")
+    _sha256(record["sha256"], label=f"{label}.sha256")
+    _exact_int(record["size_bytes"], label=f"{label}.size_bytes")
+    if logical_path is not None and logical != logical_path:
+        raise ValueError(f"{label}.logical_path mismatch")
+    return record
 
 
 def candidate_bundle_target(sha256: str, *, project_root: Path = PROJECT_ROOT) -> Path:
@@ -1174,6 +1208,15 @@ class _SourceSnapshot:
     signature: tuple[_BoundEntry, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class _CandidateSourceSnapshot:
+    bundle_sha256: str
+    checkpoint_id: str
+    index_payload: dict[str, Any]
+    published_files: tuple[tuple[str, bytes], ...]
+    signature: tuple[_BoundEntry, ...]
+
+
 class IdsafeControlPlane:
     """Fixed-target publisher for idsafe evidence control records."""
 
@@ -1197,6 +1240,429 @@ class IdsafeControlPlane:
             raw = _canonical_json_bytes(second.index_payload)
             _publish_immutable_file(target, raw)
         return target
+
+    def resolve_candidate_index(self) -> Path:
+        return self.project_root / "outputs" / "idsafe_candidates" / "candidate_index.json"
+
+    def publish_candidate(self, source: Path | str) -> Path:
+        """Authenticate one run-local candidate and publish only fixed targets."""
+
+        run_id, source_path = self._candidate_source_identity(source)
+        first = self._snapshot_candidate_source(run_id, source_path)
+        bundle_target = candidate_bundle_target(
+            first.bundle_sha256, project_root=self.project_root
+        )
+        bundle_parent = bundle_target.parent
+        self._ensure_publication_parent(bundle_parent)
+        bundle_lock = bundle_parent.parent / ".locks" / f"{first.bundle_sha256}.lock"
+        self._ensure_publication_parent(bundle_lock.parent)
+        with _per_key_lock(bundle_lock):
+            second = self._snapshot_candidate_source(run_id, source_path)
+            if (
+                first.bundle_sha256 != second.bundle_sha256
+                or first.index_payload != second.index_payload
+                or first.published_files != second.published_files
+                or first.signature != second.signature
+            ):
+                raise RuntimeError("candidate source drifted while waiting for bundle lock")
+            _publish_immutable_directory(bundle_target, dict(second.published_files))
+
+        index_target = self.resolve_candidate_index()
+        self._ensure_publication_parent(index_target.parent)
+        index_lock = index_target.parent / ".locks" / "candidate_index.lock"
+        self._ensure_publication_parent(index_lock.parent)
+        with _per_key_lock(index_lock):
+            terminal = self._snapshot_candidate_source(run_id, source_path)
+            if (
+                second.bundle_sha256 != terminal.bundle_sha256
+                or second.index_payload != terminal.index_payload
+                or second.published_files != terminal.published_files
+                or second.signature != terminal.signature
+            ):
+                raise RuntimeError("candidate source drifted before index publication")
+            _verify_published_directory(bundle_target, dict(terminal.published_files))
+            _publish_immutable_file(
+                index_target, _canonical_json_bytes(terminal.index_payload)
+            )
+        return index_target
+
+    def _candidate_source_identity(self, source: Path | str) -> tuple[str, Path]:
+        if not isinstance(source, (str, os.PathLike)):
+            raise TypeError("candidate source must be a filesystem path")
+        requested = Path(source)
+        absolute = Path(
+            os.path.abspath(
+                requested if requested.is_absolute() else self.project_root / requested
+            )
+        )
+        runs_root = self.project_root / "outputs" / "idsafe_candidate_runs"
+        try:
+            relative = absolute.relative_to(runs_root)
+        except ValueError as exc:
+            raise ValueError("candidate source must match the fixed candidate run shape") from exc
+        parts = relative.parts
+        if len(parts) != 3:
+            raise ValueError(
+                "candidate source must match <run_id>/candidate/control_record.json"
+            )
+        run_id = _portable_component(parts[0], label="candidate source run_id")
+        if parts[1:] != ("candidate", "control_record.json"):
+            raise ValueError("candidate source must be the fixed candidate control record")
+        expected = runs_root / run_id / "candidate" / "control_record.json"
+        if _path_key(absolute) != _path_key(expected):
+            raise ValueError("candidate source lexical identity differs from fixed shape")
+        return run_id, absolute
+
+    def _snapshot_candidate_source(
+        self, run_id: str, source: Path
+    ) -> _CandidateSourceSnapshot:
+        collector = _SnapshotCollector()
+        collector.observe_directory(self.project_root, label="project root")
+        component = source.parent
+        run_root = component.parent
+        collector.observe_directory(run_root, label="candidate run root")
+        collector.observe_directory(component, label="candidate component")
+
+        control, control_raw = _read_json(
+            collector, source, label="candidate control record"
+        )
+        control = _exact_dict(
+            control,
+            {
+                "artifact_kind",
+                "candidate_bundle_manifest",
+                "candidate_bundle_sha256",
+                "input_provenance",
+                "schema_version",
+                "sealed_bundle_envelope",
+                "status",
+            },
+            label="candidate control record",
+        )
+        if (
+            control["artifact_kind"] != "idsafe_candidate_control_record"
+            or _exact_int(
+                control["schema_version"], label="candidate control schema_version"
+            )
+            != 1
+            or control["status"] != "pass"
+        ):
+            raise ValueError("candidate control record header mismatch")
+        bundle_sha256 = _sha256(
+            control["candidate_bundle_sha256"], label="candidate bundle SHA-256"
+        )
+
+        paths = {
+            "candidate_bundle_manifest.json": component
+            / "candidate_bundle_manifest.json",
+            "input_provenance.json": component / "input_provenance.json",
+            "best.pt": component / "best.pt",
+            "last.pt": component / "last.pt",
+            "sealed_bundle_envelope.json": component / "sealed_bundle_envelope.json",
+            "control_record.json": source,
+        }
+        manifest, manifest_raw = _read_json(
+            collector,
+            paths["candidate_bundle_manifest.json"],
+            label="candidate bundle manifest",
+        )
+        provenance, provenance_raw = _read_json(
+            collector,
+            paths["input_provenance.json"],
+            label="candidate input provenance",
+        )
+        envelope, envelope_raw = _read_json(
+            collector,
+            paths["sealed_bundle_envelope.json"],
+            label="candidate sealed bundle envelope",
+        )
+        best_raw = collector.read(paths["best.pt"], label="candidate best checkpoint")
+        last_raw = collector.read(paths["last.pt"], label="candidate last checkpoint")
+
+        actual_records = {
+            name: _bundle_record_for_bytes(name, raw)
+            for name, raw in (
+                ("candidate_bundle_manifest.json", manifest_raw),
+                ("input_provenance.json", provenance_raw),
+                ("best.pt", best_raw),
+                ("last.pt", last_raw),
+                ("sealed_bundle_envelope.json", envelope_raw),
+                ("control_record.json", control_raw),
+            )
+        }
+        for key, logical in (
+            ("candidate_bundle_manifest", "candidate_bundle_manifest.json"),
+            ("input_provenance", "input_provenance.json"),
+            ("sealed_bundle_envelope", "sealed_bundle_envelope.json"),
+        ):
+            record = _candidate_object_record(
+                control[key], label=f"candidate control.{key}", logical_path=logical
+            )
+            if record != actual_records[logical]:
+                raise ValueError(f"candidate control {key} binding mismatch")
+
+        manifest = _exact_dict(
+            manifest,
+            {
+                "artifact_kind",
+                "best_checkpoint",
+                "best_metrics",
+                "checkpoint_id",
+                "input_provenance",
+                "last_checkpoint",
+                "lineage_transition",
+                "schema_version",
+                "state",
+            },
+            label="candidate bundle manifest",
+        )
+        if (
+            manifest["artifact_kind"] != "idsafe_candidate_bundle_manifest"
+            or _exact_int(
+                manifest["schema_version"], label="candidate manifest schema_version"
+            )
+            != 1
+            or manifest["state"] != "candidate_trained_selection_required"
+        ):
+            raise ValueError("candidate bundle manifest header mismatch")
+        if "candidate_bundle_sha256" in manifest:
+            raise ValueError("candidate bundle manifest must not self-hash")
+        from src.prediction.idsafe_lineage import validate_transition
+
+        transition_raw = _exact_dict(
+            manifest["lineage_transition"],
+            {"from_state", "to_state"},
+            label="candidate lineage transition",
+        )
+        transition = validate_transition(
+            transition_raw["from_state"], transition_raw["to_state"]
+        )
+        if transition["to_state"] != "candidate_trained_selection_required":
+            raise ValueError("candidate lineage target mismatch")
+        for key, logical in (
+            ("best_checkpoint", "best.pt"),
+            ("last_checkpoint", "last.pt"),
+            ("input_provenance", "input_provenance.json"),
+        ):
+            record = _candidate_object_record(
+                manifest[key], label=f"candidate manifest.{key}", logical_path=logical
+            )
+            if record != actual_records[logical]:
+                raise ValueError(f"candidate manifest {key} binding mismatch")
+        checkpoint_id = manifest["checkpoint_id"]
+        expected_checkpoint_id = (
+            "public_v2_bytetrack_idsafe_v2_"
+            + str(actual_records["best.pt"]["sha256"])[:12]
+        )
+        if type(checkpoint_id) is not str or checkpoint_id != expected_checkpoint_id:
+            raise ValueError("candidate checkpoint ID does not match best checkpoint")
+        if type(manifest["best_metrics"]) is not dict:
+            raise ValueError("candidate best_metrics must be an object")
+
+        provenance = _exact_dict(
+            provenance,
+            {
+                "artifact_kind",
+                "command",
+                "config",
+                "contracts",
+                "data",
+                "lineage",
+                "resume",
+                "runtime",
+                "schema_version",
+                "source",
+            },
+            label="candidate input provenance",
+        )
+        if (
+            provenance["artifact_kind"] != "idsafe_training_input_provenance"
+            or _exact_int(
+                provenance["schema_version"], label="candidate provenance schema_version"
+            )
+            != 1
+        ):
+            raise ValueError("candidate input provenance header mismatch")
+        source_state = _exact_dict(
+            provenance["source"],
+            {
+                "git_dirty",
+                "git_dirty_content_sha256",
+                "git_dirty_paths",
+                "git_revision",
+            },
+            label="candidate provenance source",
+        )
+        if (
+            source_state["git_dirty"] is not False
+            or source_state["git_dirty_paths"] != []
+            or source_state["git_dirty_content_sha256"] != _EMPTY_DIRTY_SHA256
+        ):
+            raise ValueError("candidate provenance source is not clean")
+        current_git = _git_state(self.project_root)
+        if current_git != source_state:
+            raise RuntimeError("candidate source git revision/state no longer matches")
+        lineage = _exact_dict(
+            provenance["lineage"],
+            {"decision", "decision_record", "transition"},
+            label="candidate provenance lineage",
+        )
+        if lineage["transition"] != transition:
+            raise ValueError("candidate provenance transition mismatch")
+
+        input_sha256 = hashlib.sha256(provenance_raw).hexdigest()
+        try:
+            import torch
+
+            checkpoints = {
+                "best.pt": torch.load(io.BytesIO(best_raw), map_location="cpu", weights_only=False),
+                "last.pt": torch.load(io.BytesIO(last_raw), map_location="cpu", weights_only=False),
+            }
+        except Exception as exc:
+            raise ValueError(f"candidate checkpoint decoding failed: {exc}") from exc
+        for name, checkpoint in checkpoints.items():
+            if (
+                type(checkpoint) is not dict
+                or checkpoint.get("training_provenance") != provenance
+                or checkpoint.get("input_provenance_sha256") != input_sha256
+            ):
+                raise ValueError(f"{name} embedded provenance mismatch")
+
+        envelope = _exact_dict(
+            envelope,
+            {
+                "artifact_kind",
+                "candidate_bundle_sha256",
+                "digest_payload",
+                "schema_version",
+            },
+            label="candidate sealed bundle envelope",
+        )
+        if (
+            envelope["artifact_kind"]
+            != "idsafe_candidate_sealed_bundle_envelope"
+            or _exact_int(
+                envelope["schema_version"], label="candidate envelope schema_version"
+            )
+            != 1
+            or envelope["candidate_bundle_sha256"] != bundle_sha256
+        ):
+            raise ValueError("candidate sealed bundle envelope header mismatch")
+        digest_payload = _exact_dict(
+            envelope["digest_payload"],
+            {"candidate_bundle_manifest_sha256", "objects", "schema_version"},
+            label="candidate digest payload",
+        )
+        if (
+            _exact_int(
+                digest_payload["schema_version"], label="candidate digest schema_version"
+            )
+            != 1
+            or _sha256(
+                digest_payload["candidate_bundle_manifest_sha256"],
+                label="candidate manifest SHA-256",
+            )
+            != actual_records["candidate_bundle_manifest.json"]["sha256"]
+        ):
+            raise ValueError("candidate digest manifest binding mismatch")
+        digest_objects = digest_payload["objects"]
+        if type(digest_objects) is not list:
+            raise ValueError("candidate digest objects must be a list")
+        expected_digest_objects = [
+            actual_records[name]
+            for name in sorted(
+                (
+                    "best.pt",
+                    "candidate_bundle_manifest.json",
+                    "input_provenance.json",
+                    "last.pt",
+                )
+            )
+        ]
+        checked_objects = [
+            _candidate_object_record(item, label="candidate digest object")
+            for item in digest_objects
+        ]
+        if checked_objects != expected_digest_objects:
+            raise ValueError("candidate digest object preimage mismatch")
+        recomputed_digest = hashlib.sha256(
+            _canonical_json_bytes(digest_payload)
+        ).hexdigest()
+        if recomputed_digest != bundle_sha256:
+            raise ValueError("candidate bundle digest mismatch")
+
+        run_envelope, _ = _read_json(
+            collector, component / "run_envelope.json", label="candidate run envelope"
+        )
+        run_envelope = _exact_dict(
+            run_envelope,
+            {
+                "artifact_kind",
+                "candidate_bundle_sha256",
+                "command",
+                "component",
+                "git_dirty",
+                "git_revision",
+                "input_provenance_sha256",
+                "run_id",
+                "schema_version",
+                "status",
+            },
+            label="candidate run envelope",
+        )
+        if (
+            run_envelope["artifact_kind"] != "idsafe_candidate_training_run_envelope"
+            or run_envelope["candidate_bundle_sha256"] != bundle_sha256
+            or run_envelope["component"] != "candidate"
+            or run_envelope["git_dirty"] is not False
+            or run_envelope["git_revision"] != source_state["git_revision"]
+            or run_envelope["input_provenance_sha256"] != input_sha256
+            or run_envelope["run_id"] != run_id
+            or _exact_int(
+                run_envelope["schema_version"], label="candidate run schema_version"
+            )
+            != 1
+            or run_envelope["status"] != "pass"
+        ):
+            raise ValueError("candidate run envelope binding mismatch")
+
+        published_files = tuple(
+            (name, raw)
+            for name, raw in sorted(
+                (
+                    ("best.pt", best_raw),
+                    ("candidate_bundle_manifest.json", manifest_raw),
+                    ("control_record.json", control_raw),
+                    ("input_provenance.json", provenance_raw),
+                    ("last.pt", last_raw),
+                    ("sealed_bundle_envelope.json", envelope_raw),
+                )
+            )
+        )
+        prefix = f"sha256/{bundle_sha256}/"
+        index_payload = {
+            "artifact_kind": "idsafe_candidate_index",
+            "candidate_bundle_sha256": bundle_sha256,
+            "checkpoint_id": checkpoint_id,
+            "objects": [
+                {
+                    **actual_records[name],
+                    "logical_path": prefix + name,
+                }
+                for name, _ in published_files
+            ],
+            "schema_version": 1,
+        }
+        terminal_git = _git_state(self.project_root)
+        if terminal_git != current_git:
+            raise RuntimeError("git state drifted during candidate source snapshot")
+        return _CandidateSourceSnapshot(
+            bundle_sha256=bundle_sha256,
+            checkpoint_id=checkpoint_id,
+            index_payload=index_payload,
+            published_files=published_files,
+            signature=collector.signature(),
+        )
 
     def _source_identity(self, source: Path | str) -> tuple[str, Path]:
         if not isinstance(source, (str, os.PathLike)):
@@ -1578,6 +2044,66 @@ def _publish_immutable_file(target: Path, raw: bytes) -> None:
                 pass
 
 
+def _verify_published_directory(target: Path, files: Mapping[str, bytes]) -> None:
+    _plain_dir_ancestry(target, label="published candidate bundle")
+    actual_names = {entry.name for entry in os.scandir(target)}
+    if actual_names != set(files):
+        raise FileExistsError("candidate bundle directory inventory conflicts")
+    collector = _SnapshotCollector()
+    for name, expected in sorted(files.items()):
+        _portable_component(name, label="candidate published filename")
+        actual = collector.read(
+            target / name,
+            label=f"published candidate {name}",
+            metadata=name.endswith(".json"),
+        )
+        if actual != expected:
+            raise FileExistsError(f"candidate bundle {name} conflicts with source bytes")
+
+
+def _publish_immutable_directory(target: Path, files: Mapping[str, bytes]) -> None:
+    if os.path.lexists(target):
+        _verify_published_directory(target, files)
+        return
+    parent_info = _plain_dir_ancestry(target.parent, label="candidate bundle parent")
+    temporary = target.parent / f".{target.name}.tmp-{uuid.uuid4().hex}"
+    created_names: list[str] = []
+    try:
+        os.mkdir(temporary)
+        for name, raw in sorted(files.items()):
+            _portable_component(name, label="candidate staging filename")
+            path = temporary / name
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+            if hasattr(os, "O_BINARY"):
+                flags |= os.O_BINARY
+            fd = os.open(path, flags, 0o600)
+            with os.fdopen(fd, "wb") as fp:
+                fp.write(raw)
+                fp.flush()
+                os.fsync(fp.fileno())
+            created_names.append(name)
+        _verify_published_directory(temporary, files)
+        if _identity(
+            _plain_dir_ancestry(target.parent, label="candidate bundle parent")
+        ) != _identity(parent_info):
+            raise RuntimeError("candidate bundle parent identity changed")
+        if os.path.lexists(target):
+            raise FileExistsError("candidate bundle appeared during publication")
+        os.rename(temporary, target)
+        temporary = Path()
+        _verify_published_directory(target, files)
+    finally:
+        if temporary != Path() and os.path.lexists(temporary):
+            try:
+                actual_names = {entry.name for entry in os.scandir(temporary)}
+                if actual_names == set(created_names):
+                    for name in created_names:
+                        os.unlink(temporary / name)
+                    os.rmdir(temporary)
+            except OSError:
+                pass
+
+
 def publish_pack_comparison_index(
     source: Path | str,
     *,
@@ -1588,8 +2114,19 @@ def publish_pack_comparison_index(
     return IdsafeControlPlane(project_root=project_root).publish_pack_comparison_index(source)
 
 
+def publish_candidate(
+    source: Path | str,
+    *,
+    project_root: Path = PROJECT_ROOT,
+) -> Path:
+    """Publish one validated candidate to the fixed content-addressed namespace."""
+
+    return IdsafeControlPlane(project_root=project_root).publish_candidate(source)
+
+
 __all__ = [
     "IdsafeControlPlane",
     "candidate_bundle_target",
+    "publish_candidate",
     "publish_pack_comparison_index",
 ]

@@ -53,6 +53,75 @@ def _materialize_comparison(root: Path, run_id: str = "publisher_fixture") -> tu
     return fixture, source
 
 
+def _materialize_candidate(
+    root: Path, run_id: str = "candidate_fixture"
+) -> tuple[Path, str]:
+    import torch
+
+    from scripts import train_motion_predictor as training
+    from tests.test_compare_motion_packs import _fake_git_state
+
+    component = root / "outputs/idsafe_candidate_runs" / run_id / "candidate"
+    component.mkdir(parents=True)
+    transition = {
+        "from_state": "data_changed_retrain_required",
+        "to_state": "candidate_trained_selection_required",
+    }
+    provenance = {
+        "artifact_kind": "idsafe_training_input_provenance",
+        "command": ["scripts/train_motion_predictor.py", "--run-id", run_id],
+        "config": {},
+        "contracts": {},
+        "data": {"test_policy": {"rows_decoded": False}},
+        "lineage": {
+            "decision": {},
+            "decision_record": {},
+            "transition": transition,
+        },
+        "resume": {},
+        "runtime": {},
+        "schema_version": 1,
+        "source": _fake_git_state(),
+    }
+    provenance_raw = _canonical_bytes(provenance)
+    provenance_sha256 = hashlib.sha256(provenance_raw).hexdigest()
+    (component / "input_provenance.json").write_bytes(provenance_raw)
+    checkpoint = {
+        "input_provenance_sha256": provenance_sha256,
+        "model_state_dict": {"weight": torch.tensor([1.0])},
+        "training_provenance": provenance,
+    }
+    torch.save(checkpoint, component / "best.pt")
+    torch.save(checkpoint, component / "last.pt")
+    manifest = training.write_candidate_bundle(
+        component,
+        input_provenance_sha256=provenance_sha256,
+        transition=transition,
+        best_metrics={"best_fde": 1.0},
+    )
+    envelope = training.verify_candidate_bundle(component)
+    (component / "run_envelope.json").write_bytes(
+        _canonical_bytes(
+            {
+                "artifact_kind": "idsafe_candidate_training_run_envelope",
+                "candidate_bundle_sha256": envelope["candidate_bundle_sha256"],
+                "command": ["scripts/train_motion_predictor.py", "--run-id", run_id],
+                "component": "candidate",
+                "git_dirty": False,
+                "git_revision": _fake_git_state()["git_revision"],
+                "input_provenance_sha256": provenance_sha256,
+                "run_id": run_id,
+                "schema_version": 1,
+                "status": "pass",
+            }
+        )
+    )
+    self_check = json.loads((component / "candidate_bundle_manifest.json").read_bytes())
+    if self_check != manifest:
+        raise AssertionError("candidate fixture manifest drifted")
+    return component / "control_record.json", str(envelope["candidate_bundle_sha256"])
+
+
 class IdsafeControlPlaneInterfaceTests(unittest.TestCase):
     def test_relaxed_legacy_rows_still_reject_duplicate_and_nonfinite_json(self) -> None:
         import src.prediction.idsafe_control_plane as control_plane
@@ -115,6 +184,7 @@ class IdsafeControlPlaneInterfaceTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--kind", result.stdout)
         self.assertIn("--source", result.stdout)
+        self.assertIn("candidate-publication", result.stdout)
         self.assertNotIn("--target", result.stdout)
         self.assertNotIn("--target-root", result.stdout)
         injected = subprocess.run(
@@ -135,6 +205,18 @@ class IdsafeControlPlaneInterfaceTests(unittest.TestCase):
         )
         self.assertEqual(injected.returncode, 2)
         self.assertIn("unrecognized arguments", injected.stderr)
+
+    def test_candidate_source_copy_outside_fixed_shape_is_rejected(self) -> None:
+        from src.prediction.idsafe_control_plane import IdsafeControlPlane
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, _ = _materialize_candidate(root)
+            external = root / "external/control_record.json"
+            external.parent.mkdir()
+            external.write_bytes(source.read_bytes())
+            with self.assertRaisesRegex(ValueError, "source|fixed|shape"):
+                IdsafeControlPlane(project_root=root).publish_candidate(external)
 
     def test_external_same_byte_source_is_rejected_before_decoding(self) -> None:
         from src.prediction.idsafe_control_plane import IdsafeControlPlane
@@ -199,6 +281,7 @@ class IdsafeControlPlanePublicationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "source|fixed|shape"):
                 self._publish(root, external)
             self.assertFalse((root / "outputs/idsafe_pretraining/pack_comparison_index.json").exists())
+
 
     def test_conflicting_second_run_fails_closed_without_overwrite(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -531,6 +614,113 @@ class IdsafeControlPlanePublicationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "plain|reparse|directory"):
                     control_plane.IdsafeControlPlane(project_root=root).publish_pack_comparison_index(source)
             self.assertFalse((root / "outputs/idsafe_pretraining/pack_comparison_index.json").exists())
+
+
+class IdsafeCandidatePublicationTests(unittest.TestCase):
+    def _publish(self, root: Path, source: Path) -> Path:
+        import src.prediction.idsafe_control_plane as control_plane
+        from tests.test_compare_motion_packs import _fake_git_state
+
+        with patch.object(control_plane, "_git_state", return_value=_fake_git_state()):
+            return control_plane.IdsafeControlPlane(project_root=root).publish_candidate(source)
+
+    def test_candidate_publication_is_fixed_content_addressed_and_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, digest = _materialize_candidate(root)
+            target = self._publish(root, source)
+            self.assertEqual(
+                target, root / "outputs/idsafe_candidates/candidate_index.json"
+            )
+            payload = json.loads(target.read_bytes())
+            self.assertEqual(payload["artifact_kind"], "idsafe_candidate_index")
+            self.assertEqual(payload["candidate_bundle_sha256"], digest)
+            bundle = root / "outputs/idsafe_candidates/sha256" / digest
+            self.assertEqual(
+                {item.name for item in bundle.iterdir()},
+                {
+                    "best.pt",
+                    "candidate_bundle_manifest.json",
+                    "control_record.json",
+                    "input_provenance.json",
+                    "last.pt",
+                    "sealed_bundle_envelope.json",
+                },
+            )
+            before = {
+                item.name: item.stat().st_mtime_ns for item in bundle.iterdir()
+            }
+            index_before = target.stat().st_mtime_ns
+            self.assertEqual(self._publish(root, source), target)
+            self.assertEqual(
+                before, {item.name: item.stat().st_mtime_ns for item in bundle.iterdir()}
+            )
+            self.assertEqual(index_before, target.stat().st_mtime_ns)
+
+    def test_candidate_object_tampering_fails_before_publication(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, digest = _materialize_candidate(root)
+            (source.parent / "best.pt").write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError, "best|binding|preimage|checkpoint"):
+                self._publish(root, source)
+            self.assertFalse(
+                (root / "outputs/idsafe_candidates/sha256" / digest).exists()
+            )
+            self.assertFalse(
+                (root / "outputs/idsafe_candidates/candidate_index.json").exists()
+            )
+
+    def test_existing_same_digest_directory_with_conflicting_bytes_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, digest = _materialize_candidate(root)
+            bundle = root / "outputs/idsafe_candidates/sha256" / digest
+            bundle.mkdir(parents=True)
+            (bundle / "best.pt").write_bytes(b"conflict")
+            with self.assertRaisesRegex(FileExistsError, "inventory|conflict"):
+                self._publish(root, source)
+            self.assertEqual((bundle / "best.pt").read_bytes(), b"conflict")
+            self.assertFalse(
+                (root / "outputs/idsafe_candidates/candidate_index.json").exists()
+            )
+
+    def test_candidate_source_drift_while_waiting_for_lock_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, digest = _materialize_candidate(root)
+            import src.prediction.idsafe_control_plane as control_plane
+            from tests.test_compare_motion_packs import _fake_git_state
+
+            original_lock = control_plane._per_key_lock
+            mutated = False
+
+            @contextmanager
+            def mutate_then_lock(path: Path):
+                nonlocal mutated
+                if not mutated:
+                    mutated = True
+                    best = source.parent / "best.pt"
+                    best.write_bytes(best.read_bytes() + b"drift")
+                with original_lock(path):
+                    yield
+
+            with (
+                patch.object(control_plane, "_git_state", return_value=_fake_git_state()),
+                patch.object(
+                    control_plane, "_per_key_lock", side_effect=mutate_then_lock
+                ),
+            ):
+                with self.assertRaisesRegex(ValueError, "best|binding|preimage"):
+                    control_plane.IdsafeControlPlane(
+                        project_root=root
+                    ).publish_candidate(source)
+            self.assertFalse(
+                (root / "outputs/idsafe_candidates/sha256" / digest).exists()
+            )
+            self.assertFalse(
+                (root / "outputs/idsafe_candidates/candidate_index.json").exists()
+            )
 
 
 if __name__ == "__main__":
