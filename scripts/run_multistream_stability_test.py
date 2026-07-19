@@ -709,6 +709,9 @@ def _run_multistream_stability_unmanaged(
         byte_track_fuse_score=bool(multistream.get("byte_track_fuse_score", True)),
         session_transition_policy="reset",
         frame_order_policy="error",
+        feature_contract=str(
+            multistream.get("feature_contract", "legacy_zero_context_v1")
+        ),
     )
     service = MultiStreamPredictionService(
         MultiStreamServiceConfig(

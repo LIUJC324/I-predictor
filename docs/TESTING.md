@@ -2,6 +2,31 @@
 
 本页记录当前项目的最小验证、指标回归和视频展示检查。所有命令默认在仓库根目录执行。
 
+## 0. 发布环境与资产
+
+```powershell
+py -3.11 -m src.preflight --constraints constraints/research_prototype_py311.txt
+py -3.11 scripts/verify_release_assets.py --scope minimal
+py -3.11 scripts/verify_release_assets.py --scope serving_demo
+py -3.11 scripts/verify_release_assets.py --scope strict
+```
+
+环境 preflight 要求 CPython 3.11 和精确直接依赖；PyTorch 只允许 accelerator local suffix 不同。资产验证按 scope 检查路径、size 和 SHA-256，严格清单当前为 20 项。
+
+新增发布/接入边界测试：
+
+```powershell
+py -3.11 -m unittest `
+  tests.test_release_preflight `
+  tests.test_release_assets `
+  tests.test_packaging_metadata `
+  tests.test_serving_features `
+  tests.test_homography_calibration `
+  tests.test_integration_adapter `
+  tests.test_research_release `
+  tests.test_research_demo
+```
+
 ## 1. 项目健康检查
 
 新环境或每轮改动后优先运行：

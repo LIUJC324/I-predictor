@@ -8,7 +8,19 @@ import json
 import sys
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PACKAGE_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def infer_runtime_project_root(
+    *, cwd: Path | None = None, package_root: Path = PACKAGE_PROJECT_ROOT
+) -> Path:
+    candidate = (cwd or Path.cwd()).resolve()
+    if (candidate / "configs/checkpoint_registry.yaml").is_file():
+        return candidate
+    return package_root.resolve()
+
+
+PROJECT_ROOT = infer_runtime_project_root()
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -48,6 +60,12 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--output", type=Path, required=True, help="Output prediction JSONL.")
     p.add_argument("--device", type=str, default="auto")
     p.add_argument(
+        "--feature-contract",
+        choices=("legacy_zero_context_v1",),
+        default="legacy_zero_context_v1",
+        help="Explicit model-input contract; historical checkpoints use disclosed zero context.",
+    )
+    p.add_argument(
         "--tracker-type",
         choices=("simple_iou", "sort_like", "byte_track"),
         default=None,
@@ -63,11 +81,18 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--min-track-age", type=int, default=1)
     p.add_argument("--max-velocity-delta-norm", type=float, default=0.0)
     p.add_argument("--coordinate-frame", choices=("pixel", "agent_centric", "ground_plane"), default="pixel")
-    p.add_argument(
+    homography_group = p.add_mutually_exclusive_group()
+    homography_group.add_argument(
         "--homography",
         type=str,
         default=None,
         help="Comma-separated 3x3 pixel-to-ground homography, required for --coordinate-frame ground_plane.",
+    )
+    homography_group.add_argument(
+        "--homography-config",
+        type=Path,
+        default=None,
+        help="Versioned calibration YAML; preferred over an unversioned inline matrix.",
     )
     p.add_argument(
         "--max-mean-uncertainty",
@@ -112,7 +137,11 @@ def resolve_checkpoint_selection(args: argparse.Namespace) -> CheckpointSelectio
         checkpoint_profile=args.checkpoint_profile,
         checkpoint_registry=args.checkpoint_registry,
         tracker_type=args.tracker_type,
-        coordinate_frame=str(args.coordinate_frame),
+        # A registry profile verifies the model/training coordinate contract.
+        # ``args.coordinate_frame`` is the requested serving-output transform.
+        coordinate_frame=(
+            None if args.checkpoint_profile else str(args.coordinate_frame)
+        ),
         max_mean_uncertainty=args.max_mean_uncertainty,
         expected_checkpoint_id=args.expected_checkpoint_id,
         allow_fallback=args.allow_checkpoint_fallback,
@@ -142,6 +171,7 @@ def main() -> None:
         PredictionPipelineConfig(
             checkpoint_path=selection.path,
             device=args.device,
+            feature_contract=args.feature_contract,
             tracker_type=selection.tracker_type,
             tracker_iou_threshold=args.tracker_iou_threshold,
             max_missed_frames=args.max_missed_frames,
@@ -151,6 +181,7 @@ def main() -> None:
             max_velocity_delta_norm=args.max_velocity_delta_norm,
             coordinate_frame=args.coordinate_frame,
             homography_pixel_to_ground=parse_homography(args.homography),
+            homography_config_path=args.homography_config,
             max_mean_uncertainty=selection.max_mean_uncertainty,
             sort_second_stage_iou=args.sort_second_stage_iou,
             sort_high_confidence=args.sort_high_confidence,

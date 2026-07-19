@@ -12,6 +12,7 @@ multistream:
   idle_timeout_seconds: 0.0
   memory_sample_interval_rounds: 15
   coordinate_frame: pixel
+  feature_contract: legacy_zero_context_v1
   history_size: 8
   min_track_age: 8
   max_detection_bbox_area_ratio: 1.0

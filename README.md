@@ -6,35 +6,57 @@
 
 ## 当前状态
 
-项目已经具备可运行闭环：
+项目已经具备完整研究原型闭环。交付边界是“可安装、可复现、可审计、可接入、可展示/答辩”，明确不包含生产级智驾部署或安全认证。
 
 - 标准数据结构：`FrameDetections`、`TrackObservation`、`MotionPredictionSample`、`TrajectoryPrediction`。
 - 跟踪模块：保留 `simple_iou` baseline，并提供 `sort_like` 与按类别隔离的 `byte_track` 后端；ByteTrack 已通过 public-v2 固定鲁棒性门禁。
-- 预测模型：`TransformerFusionPredictor` 提供历史状态、空间 patch、质量特征和误差反馈分支；当前 serving 的空间 patch 与 recent error 仍为零输入，后续需接入真实特征后再评估其贡献。
+- 预测模型：`TransformerFusionPredictor` 提供历史状态、空间 patch、质量特征和误差反馈分支；历史正式 checkpoint 使用显式 `legacy_zero_context_v1`，每条输出都会披露空间 patch 与 recent error 是不可用的零输入。
 - 评估链路：ADE、FDE、velocity L1、point RMSE，以及常速度 baseline。
 - 服务接口：`src/serving/` 支持单流 pipeline 和共享单模型的多摄像头服务，可从标准化检测帧输出统一预测结果。
 - 模型发布：`configs/checkpoint_registry.yaml` 统一记录 checkpoint 版本、SHA-256、数据/模型契约、适配 tracker、不确定度阈值和显式 fallback。
+- idsafe-v2 研究闭环：新数据、训练候选和 val-only 选择证据已封存；候选未通过总体、拥挤/混合交通和 80% 保留集 FDE 门禁，因此没有注册为 serving profile，也没有读取 final test。
+- 发布工程：提供 wheel/CLI、Python 3.11 环境锁、20 项资产清单、上游队列样例、版本化 homography 接口样例、自包含答辩面板和内容寻址发布 manifest。
 
 当前固定结果保留在 `outputs/diagnostics/baseline_comparison.md`。已有 target-domain checkpoint 在同域伪标签验证上明显优于常速度 baseline，但公开视频伪标签不能等同人工真值，也不能作为安全指标。
 
 ## 环境安装
 
-建议使用 Python 3.10/3.11。Windows 多 Python 环境下优先使用 `py -3.11`，避免默认 `python` 指向尚无完整 PyTorch 依赖的新版解释器：
+正式发布环境使用 Python 3.11。Windows 多 Python 环境下优先使用 `py -3.11`：
 
 ```powershell
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
+python -m pip install -c constraints/research_prototype_py311.txt -e .
+i-predictor-preflight --constraints constraints/research_prototype_py311.txt
 ```
 
 PyTorch 的 CUDA 版本与本机驱动有关；如果默认安装不匹配，请按 PyTorch 官方安装页选择对应命令。
+
+外部 checkpoint、数据与证据恢复后执行：
+
+```powershell
+i-predictor-assets --manifest release/asset_manifest.yaml --scope strict
+```
+
+完整安装、资产恢复和 wheel 说明见 `docs/INSTALLATION.md`。
+
+## 发布与展示入口
+
+- `release/release_profile.yaml`：默认 profile、版本、边界和 warning。
+- `release/asset_manifest.yaml`：ignored/local 资产的 SHA-256、size、许可/恢复策略。
+- `docs/RELEASE.md`：从干净 revision 构建源码归档、wheel、证据与 terminal manifest。
+- `docs/INTEGRATION.md`：标准帧、队列生命周期、重试/no-predict 与坐标契约。
+- `docs/DEMO_AND_DEFENSE.md`：自包含 HTML 面板和 8 分钟答辩叙事。
 
 ## 仓库结构
 
 ```text
 configs/   训练、评估、诊断和 tracker A/B 配置
+constraints/ Python 3.11 正式直接依赖锁
 docs/      状态、需求、测试、checkpoint 和流水线说明
+examples/  上游队列接入参考样例
+release/   发布 profile 与外部资产清单
 scripts/   数据转换、训练、评估、健康检查和预测入口
 src/       可复用 Python 包代码
 outputs/   本地生成产物，默认不提交

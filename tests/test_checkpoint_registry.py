@@ -507,6 +507,46 @@ class CheckpointRegistryTest(unittest.TestCase):
         self.assertEqual(selection.max_mean_uncertainty, 51.0)
         self.assertEqual(selection.resolution["checkpoint_id"], "primary")
 
+    def test_predict_cli_keeps_profile_contract_when_output_is_ground_plane(self) -> None:
+        from scripts.predict_from_frames import parse_args, resolve_checkpoint_selection
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            primary = root / "primary.pt"
+            fallback = root / "fallback.pt"
+            primary_hash = write_checkpoint(primary)
+            fallback_hash = write_checkpoint(fallback)
+            registry_path = root / "registry.yaml"
+            write_registry(
+                registry_path,
+                primary_path=primary,
+                primary_hash=primary_hash,
+                fallback_path=fallback,
+                fallback_hash=fallback_hash,
+            )
+            argv = [
+                "predict_from_frames.py",
+                "--frames",
+                "frames.jsonl",
+                "--checkpoint-profile",
+                "bytetrack",
+                "--checkpoint-registry",
+                str(registry_path),
+                "--coordinate-frame",
+                "ground_plane",
+                "--homography-config",
+                "calibration.yaml",
+                "--output",
+                "predictions.jsonl",
+            ]
+            with patch("sys.argv", argv):
+                args = parse_args()
+
+            selection = resolve_checkpoint_selection(args)
+
+        self.assertEqual(selection.coordinate_frame, "pixel")
+        self.assertEqual(args.coordinate_frame, "ground_plane")
+
     def test_resolves_verified_primary_checkpoint_and_contract(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

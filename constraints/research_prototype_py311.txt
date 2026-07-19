@@ -1,0 +1,10 @@
+# Direct dependency lock verified for the 2026-07 research prototype release.
+# Choose a platform-appropriate PyTorch wheel; preflight permits a local CUDA suffix.
+numpy==2.2.6
+torch==2.11.0
+PyYAML==6.0.3
+opencv-python==4.13.0.92
+ultralytics==8.4.37
+lap==0.5.13
+psutil==7.2.2
+tensorboard==2.20.0

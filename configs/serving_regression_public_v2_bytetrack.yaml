@@ -7,6 +7,7 @@ suite:
   output_dir: outputs/diagnostics/serving_regression_public_v2_bytetrack
   device: auto
   coordinate_frame: pixel
+  feature_contract: legacy_zero_context_v1
   history_size: 8
   future_steps: 5
   min_track_age: 8

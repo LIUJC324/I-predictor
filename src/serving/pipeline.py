@@ -9,7 +9,8 @@ from typing import Any, Iterable, List, Optional
 import numpy as np
 
 from src.data.structures import FrameDetections, TrackObservation, TrajectoryPrediction
-from src.serving.coordinates import HomographyProjector, normalize_coordinate_frame
+from src.serving.coordinates import build_homography_projector, normalize_coordinate_frame
+from src.serving.features import LEGACY_ZERO_CONTEXT_V1, build_feature_builder
 from src.serving.model_runtime import PredictionModelRuntime
 from src.serving.runtime import StreamLifecycle
 from src.tracking import build_track_manager
@@ -29,7 +30,9 @@ class PredictionPipelineConfig:
     max_velocity_delta_norm: float = 0.0
     coordinate_frame: str = "pixel"
     homography_pixel_to_ground: Optional[List[float]] = None
+    homography_config_path: Optional[Path] = None
     max_mean_uncertainty: float = 0.0
+    feature_contract: str = LEGACY_ZERO_CONTEXT_V1
     sort_second_stage_iou: float = 0.15
     sort_high_confidence: float = 0.5
     sort_max_center_distance: float = 180.0
@@ -90,6 +93,8 @@ class MotionPredictionPipeline:
         self.spatial_size = int(self.data_cfg.get("spatial_size", 32))
         self.spatial_channels = int(self.model_cfg.get("spatial_channels", self.data_cfg.get("spatial_channels", 6)))
         self.model = runtime.model
+        self.feature_builder = build_feature_builder(config.feature_contract)
+        self.feature_disclosure = self.feature_builder.disclosure
         self.tracker = build_track_manager(
             tracker_type=config.tracker_type,
             iou_threshold=config.tracker_iou_threshold,
@@ -115,10 +120,9 @@ class MotionPredictionPipeline:
             session_transition_policy=config.session_transition_policy,
             frame_order_policy=config.frame_order_policy,
         )
-        self.projector = (
-            HomographyProjector.from_flat(config.homography_pixel_to_ground)
-            if config.homography_pixel_to_ground is not None
-            else None
+        self.projector = build_homography_projector(
+            flat_values=config.homography_pixel_to_ground,
+            config_path=config.homography_config_path,
         )
         if self.coordinate_frame == "ground_plane" and self.projector is None:
             raise ValueError("coordinate_frame=ground_plane requires homography_pixel_to_ground")
@@ -128,12 +132,14 @@ class MotionPredictionPipeline:
         self.lifecycle.reset(manual=True)
 
     def runtime_stats(self) -> dict[str, Any]:
+        feature_disclosure = self._feature_metadata()
         return {
             **self.lifecycle.snapshot(),
             "tracker_type": self.config.tracker_type,
             "session_transition_policy": self.config.session_transition_policy,
             "frame_order_policy": self.config.frame_order_policy,
             "runtime_instance_id": self.model_runtime.runtime_instance_id,
+            **feature_disclosure,
         }
 
     def update(self, frame: FrameDetections) -> List[TrajectoryPrediction]:
@@ -223,17 +229,18 @@ class MotionPredictionPipeline:
         history_states = self.torch.cat([item[4] for item in prepared], dim=0)
         quality_features = self.torch.cat([item[6] for item in prepared], dim=0)
         batch_size = len(prepared)
-        spatial_tensor = self.torch.zeros(
-            (batch_size, self.spatial_channels, self.spatial_size, self.spatial_size),
-            dtype=self.torch.float32,
+        feature_batch = self.feature_builder.build(
+            batch_size=batch_size,
+            spatial_channels=self.spatial_channels,
+            spatial_size=self.spatial_size,
+            torch_module=self.torch,
             device=self.device,
         )
-        recent_error = self.torch.zeros((batch_size, 4), dtype=self.torch.float32, device=self.device)
         output = self.model_runtime.forward(
             history_states=history_states.to(self.device),
-            spatial_tensor=spatial_tensor,
+            spatial_tensor=feature_batch.spatial_tensor,
             quality_features=quality_features.to(self.device),
-            recent_error=recent_error,
+            recent_error=feature_batch.recent_error,
         )
         points_batch = output.future_points.detach().float().cpu().numpy()
         velocities_batch = output.future_velocities.detach().float().cpu().numpy()
@@ -314,7 +321,7 @@ class MotionPredictionPipeline:
         return "ok"
 
     def _metadata(self, last: TrackObservation) -> dict[str, Any]:
-        return {
+        metadata = {
             "class_id": int(last.class_id),
             "class_name": last.class_name,
             "frame_index": int(last.frame_index),
@@ -322,6 +329,30 @@ class MotionPredictionPipeline:
             "device_note": self.device_note,
             "tracker_type": self.config.tracker_type,
             "session_id": self.lifecycle.current_session_id,
+            **self._feature_metadata(),
+        }
+        projector = getattr(self, "projector", None)
+        if projector is not None:
+            metadata.update(
+                {
+                    "calibration_id": projector.calibration_id,
+                    "coordinate_units": projector.units,
+                    "calibration_source": projector.source,
+                }
+            )
+        return metadata
+
+    def _feature_metadata(self) -> dict[str, str]:
+        disclosure = getattr(self, "feature_disclosure", None)
+        if isinstance(disclosure, dict):
+            return dict(disclosure)
+        contract = str(
+            getattr(getattr(self, "config", None), "feature_contract", LEGACY_ZERO_CONTEXT_V1)
+        )
+        return {
+            "feature_contract": contract,
+            "spatial_context_status": "legacy_zero_unavailable",
+            "recent_error_status": "legacy_zero_unavailable",
         }
 
     @staticmethod

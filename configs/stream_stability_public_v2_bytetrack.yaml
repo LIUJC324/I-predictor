@@ -10,6 +10,7 @@ stability:
   cycles: 5
   memory_sample_interval_frames: 15
   coordinate_frame: pixel
+  feature_contract: legacy_zero_context_v1
   history_size: 8
   min_track_age: 8
   max_detection_bbox_area_ratio: 1.0

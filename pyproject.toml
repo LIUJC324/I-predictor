@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=81,<82", "wheel>=0.45,<1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "i-predictor-research"
+version = "0.1.0"
+description = "Auditable human and vehicle trajectory prediction research prototype"
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+  "numpy>=2.2,<2.3",
+  "torch>=2.11,<2.12",
+  "PyYAML>=6.0,<7",
+  "opencv-python>=4.13,<4.14",
+  "ultralytics>=8.4,<8.5",
+  "lap>=0.5.13,<0.6",
+  "psutil>=7.2,<8",
+  "tensorboard>=2.20,<2.21",
+]
+
+[project.scripts]
+i-predictor-preflight = "src.preflight:main"
+i-predictor-predict = "scripts.predict_from_frames:main"
+i-predictor-assets = "scripts.verify_release_assets:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*", "scripts*"]
+
+[tool.setuptools.package-data]
+src = ["py.typed"]

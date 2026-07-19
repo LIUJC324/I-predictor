@@ -359,6 +359,7 @@ def _run_scenario(
     ]
     _append_option(command, "--tracker-type", suite.get("tracker_type"))
     _append_option(command, "--max-mean-uncertainty", suite.get("max_mean_uncertainty"))
+    _append_option(command, "--feature-contract", suite.get("feature_contract"))
     byte_options = {
         "--byte-track-frame-rate": "byte_track_frame_rate",
         "--byte-track-high-threshold": "byte_track_high_threshold",

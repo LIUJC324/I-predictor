@@ -1,0 +1,183 @@
+artifact_kind: research_prototype_asset_manifest
+schema_version: 1
+assets:
+  - id: checkpoint_kitti_v2_20260420
+    path: outputs/train_runs/run_20260420_234823/best.pt
+    sha256: 14592b11729561141a9cf8ea8331eebb6d420a0034497db2e708482f4f9283bd
+    size_bytes: 10712292
+    required_for: [evaluation, strict]
+    redistribution: local_only
+    restore:
+      kind: local_backup
+      instruction: Restore the exact checkpoint or retrain from the tracked KITTI config and re-audit.
+  - id: checkpoint_target_domain_v1_20260624
+    path: outputs/train_runs/run_20260624_010107/best.pt
+    sha256: b9ba546966f80a4154c6bca9c2c410f69e0f66c015ec8f064e7072b0f76dfddc
+    size_bytes: 10710628
+    required_for: [evaluation, strict]
+    redistribution: local_only
+    restore:
+      kind: local_backup
+      instruction: Restore the exact checkpoint or retrain from configs/target_domain_finetune.yaml.
+  - id: checkpoint_public_v2_bytetrack_20260710
+    path: outputs/train_runs/run_20260710_201437/best.pt
+    sha256: 6ef4b8a5e055b526c3094f00de3fed67c38b8a851b1e666d291ed329a9b9707e
+    size_bytes: 10710436
+    required_for: [minimal, serving_demo, evaluation, strict]
+    redistribution: local_only
+    restore:
+      kind: local_backup
+      instruction: Restore from the release asset store; registry verification must pass before use.
+  - id: public_v2_bytetrack_manifest
+    path: datasets/motion_samples/public_video_v2_bytetrack/manifest.json
+    sha256: c48ed6adc499663e4ed556028066c64d35a6676d51f9e9aba0ecf8079f8e3d2f
+    size_bytes: 37412
+    required_for: [serving_demo, evaluation, strict]
+    redistribution: rebuild_only
+    restore:
+      kind: recipe
+      instruction: Rebuild from frozen public-video frames using configs/public_video_v2_bytetrack.yaml.
+  - id: frames_crowded_crosswalk
+    path: datasets/motion_samples/public_video_v2_bytetrack/clips/mixkit_4401_crosswalk_crowd/frames.jsonl
+    sha256: 030890fa7abe6bec4a7ade9ea3261893e3da466746b252cea3de0a964b1dd845
+    size_bytes: 1297955
+    required_for: [serving_demo, strict]
+    redistribution: rebuild_only
+    restore:
+      kind: recipe
+      instruction: Rebuild from the licensed Mixkit source recorded by configs/public_video_v2.yaml.
+  - id: frames_dark_tunnel
+    path: datasets/motion_samples/public_video_v2_bytetrack/clips/mixkit_2026_dark_tunnel/frames.jsonl
+    sha256: 13509b94949748201df6cb2e7a2b9e91f53e384f20dc6e810cfd07c9dc64319a
+    size_bytes: 219265
+    required_for: [strict]
+    redistribution: rebuild_only
+    restore:
+      kind: recipe
+      instruction: Rebuild from the licensed Mixkit source recorded by configs/public_video_v2.yaml.
+  - id: frames_sunny_crowded
+    path: datasets/motion_samples/public_video_v2_bytetrack/clips/mixkit_4442_times_square_sunny/frames.jsonl
+    sha256: 6de29bcc401405aaddc6525125f7c508b58d0dda0f365e45729195f68298ca50
+    size_bytes: 923908
+    required_for: [strict]
+    redistribution: rebuild_only
+    restore:
+      kind: recipe
+      instruction: Rebuild from the licensed Mixkit source recorded by configs/public_video_v2.yaml.
+  - id: kitti_motion_samples
+    path: datasets/motion_samples/kitti_train_samples.jsonl
+    sha256: 193f1170d9d1b3c8b109c7f29d65ca5155752e9352d338bb652cef2c46aec820
+    size_bytes: 208536237
+    required_for: [evaluation, strict]
+    redistribution: local_only
+    restore:
+      kind: recipe
+      instruction: Rebuild from an authorized KITTI Tracking copy using the tracked conversion scripts.
+  - id: public_video_v1_motion_samples
+    path: datasets/motion_samples/open_mixkit_pack/merged_motion_samples_occlproxy.jsonl
+    sha256: a9dd4691aafc645c6e0bcf58a8b5fdfc0b8d5ced346c8fd98c17c462d4f2cb87
+    size_bytes: 59641197
+    required_for: [evaluation, strict]
+    redistribution: rebuild_only
+    restore:
+      kind: recipe
+      instruction: Rebuild from the source pages and recipes documented in the public-video pipeline.
+  - id: idsafe_v2_manifest
+    path: datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/manifest.json
+    sha256: 9b02d63b77355ac188c6685e29b51b7c3446a82b91c940f5bb029a620d62fd2b
+    size_bytes: 23663
+    required_for: [training, strict]
+    redistribution: rebuild_only
+    restore:
+      kind: recipe
+      instruction: Run scripts/build_derived_motion_pack.py with configs/public_video_v2_bytetrack_idsafe_v2.yaml.
+  - id: idsafe_v2_merged_samples
+    path: datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/merged_motion_samples.jsonl
+    sha256: 142c963c8937f4b2bb279203d15a191793fbee276b14896be224b83fa475f4f3
+    size_bytes: 176385475
+    required_for: [training, strict]
+    redistribution: rebuild_only
+    restore:
+      kind: recipe
+      instruction: Rebuild the idsafe-v2 pack; do not overwrite historical packs.
+  - id: idsafe_v2_split_manifest
+    path: datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/splits/motion_samples_split_manifest.json
+    sha256: fa4eff5bf1b4e2f2602393c1209c73518edc3fa3627b23817331f3a3a531a87c
+    size_bytes: 5351
+    required_for: [training, strict]
+    redistribution: rebuild_only
+    restore:
+      kind: recipe
+      instruction: Recreate the formal session split from the idsafe-v2 manifest-authoritative usage roles.
+  - id: idsafe_v2_train_split
+    path: datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/splits/motion_samples_train.jsonl
+    sha256: 951e9031761fa2b7841d065d111d203e956298802e347f4ab3a1ec1afb4bf79c
+    size_bytes: 138379341
+    required_for: [training, strict]
+    redistribution: rebuild_only
+    restore:
+      kind: recipe
+      instruction: Verify or rebuild using scripts/split_motion_samples.py formal mode.
+  - id: idsafe_v2_val_split
+    path: datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/splits/motion_samples_val.jsonl
+    sha256: 94ff0fd26d705a6d10a5cc0dd26e99f9ca22a8735553761763040a5f1809533e
+    size_bytes: 12638429
+    required_for: [training, evaluation, strict]
+    redistribution: rebuild_only
+    restore:
+      kind: recipe
+      instruction: Verify or rebuild using scripts/split_motion_samples.py formal mode.
+  - id: idsafe_v2_test_split
+    path: datasets/motion_samples/public_video_v2_bytetrack_idsafe_v2/splits/motion_samples_test.jsonl
+    sha256: 7684e4e4da58506d82c4de2d537070b93d16eb68e7d7a73461762fdf07a284f7
+    size_bytes: 25367705
+    required_for: [strict]
+    redistribution: rebuild_only
+    restore:
+      kind: recipe
+      instruction: Restore structurally only; do not decode for candidate selection.
+  - id: idsafe_v2_rejected_candidate
+    path: outputs/idsafe_candidates/sha256/6bcf60fa56b24c7565a64d300609bf3d2952c8e0b5b24ab4c7bb37b653abfb09/best.pt
+    sha256: e7054e7e500d13f93653c4a17e36e04c98834a20adde01e7821478ae5f1970b2
+    size_bytes: 10716580
+    required_for: [training, evaluation, strict]
+    redistribution: local_only
+    restore:
+      kind: local_backup
+      instruction: Preserve only as rejected research evidence; never resolve it as a serving profile.
+  - id: idsafe_v2_selection_evaluation
+    path: outputs/idsafe_selection_staging/idsafe_stage_20260716T161128Z/idsafe_evaluation/selection_evaluation_manifest.json
+    sha256: 37a0b2cab1d104ff6dc2e4b66c613c16a1b3e9408c74cd8afe155fe2d52cb870
+    size_bytes: 154331
+    required_for: [evaluation, strict]
+    redistribution: included
+    restore:
+      kind: evidence_archive
+      instruction: Restore from the release evidence directory; canonical bytes are immutable.
+  - id: idsafe_v2_selection_decision
+    path: outputs/idsafe_selection_staging/idsafe_stage_20260716T161128Z/selection/selection_decision.json
+    sha256: d82dd563dcea69dfbb702c72b7ca20ec76a547c614e0bb5069fb643dd03814d2
+    size_bytes: 3267
+    required_for: [evaluation, strict]
+    redistribution: included
+    restore:
+      kind: evidence_archive
+      instruction: Preserve the candidate_rejected_m2_blocked decision unchanged.
+  - id: idsafe_v2_selection_staging_manifest
+    path: outputs/idsafe_selection_staging/idsafe_stage_20260716T161128Z/selection_staging_manifest.json
+    sha256: cf87930f2d56ef4498ffe6242fde9f8230c9040f71c094d3596626152431d411
+    size_bytes: 1440
+    required_for: [evaluation, strict]
+    redistribution: included
+    restore:
+      kind: evidence_archive
+      instruction: Restore from the release evidence directory; this is the terminal selection-staging index.
+  - id: manual_review_summary
+    path: outputs/diagnostics/manual_review_summary.json
+    sha256: 82570ac2da5c7feb57011a2e7b006931d664b896019ecb11783315cfbf72fbc9
+    size_bytes: 1210
+    required_for: [strict]
+    redistribution: included
+    restore:
+      kind: evidence_archive
+      instruction: Preserve pending 0/60 status until a human completes the review; never auto-label.

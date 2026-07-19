@@ -1,0 +1,25 @@
+artifact_kind: research_prototype_release_profile
+schema_version: 1
+release_version: 0.1.0
+distribution_name: i-predictor-research
+default_checkpoint_profile: bytetrack_public_v2
+expected_checkpoint_id: public_v2_bytetrack_20260710
+feature_contract: legacy_zero_context_v1
+coordinate_frame: pixel
+asset_manifest: release/asset_manifest.yaml
+environment_constraints: constraints/research_prototype_py311.txt
+idsafe_candidate_state: candidate_rejected_m2_blocked
+evidence:
+  idsafe_selection_staging: outputs/idsafe_selection_staging/idsafe_stage_20260716T161128Z/selection_staging_manifest.json
+  idsafe_selection_decision: outputs/idsafe_selection_staging/idsafe_stage_20260716T161128Z/selection/selection_decision.json
+  idsafe_selection_evaluation: outputs/idsafe_selection_staging/idsafe_stage_20260716T161128Z/idsafe_evaluation/selection_evaluation_manifest.json
+  manual_review: outputs/diagnostics/manual_review_summary.json
+boundary:
+  included: research_prototype
+  excluded: [production_autonomy, safety_certification]
+known_warnings:
+  - Human manual review remains pending at 0/60 and is not auto-filled.
+  - The default checkpoint uses explicit legacy zero spatial-context and recent-error inputs.
+  - The idsafe-v2 candidate failed frozen validation gates and is not registered for serving.
+  - Pixel trajectories are not metric ground-plane trajectories without camera-specific calibration.
+  - Source code has no declared public open-source license; external redistribution requires owner review.

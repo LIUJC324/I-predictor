@@ -592,7 +592,7 @@ def resolve_runtime_checkpoint(
     checkpoint_profile: str | None = None,
     checkpoint_registry: str | Path | None = None,
     tracker_type: str | None = None,
-    coordinate_frame: str = "pixel",
+    coordinate_frame: str | None = "pixel",
     max_mean_uncertainty: float | None = None,
     expected_checkpoint_id: str | None = None,
     allow_fallback: bool = True,
@@ -609,7 +609,11 @@ def resolve_runtime_checkpoint(
             "exactly one of checkpoint or checkpoint_profile must be provided"
         )
 
-    normalized_coordinate_frame = str(coordinate_frame).strip().lower()
+    normalized_coordinate_frame = (
+        None
+        if coordinate_frame is None
+        else str(coordinate_frame).strip().lower()
+    )
     if has_direct:
         if expected_checkpoint_id:
             raise CheckpointResolutionError(
@@ -622,7 +626,7 @@ def resolve_runtime_checkpoint(
         return RuntimeCheckpointSelection(
             path=path,
             tracker_type=selected_tracker,
-            coordinate_frame=normalized_coordinate_frame,
+            coordinate_frame=normalized_coordinate_frame or "pixel",
             max_mean_uncertainty=threshold,
             resolution={
                 "mode": "direct",

@@ -22,6 +22,7 @@ checkpoints:
       motion_dt: 0.1
       quality_feature_schema: legacy_v1
     metadata:
+      feature_contract: legacy_zero_context_v1
       data_domain: kitti_pixel
       split_mode: by_session
       role: offline_baseline
@@ -46,6 +47,7 @@ checkpoints:
       motion_dt: 0.1
       quality_feature_schema: legacy_v1
     metadata:
+      feature_contract: legacy_zero_context_v1
       data_domain: public_video_v1_pixel
       split_mode: random
       role: stable_fallback
@@ -71,6 +73,7 @@ checkpoints:
       motion_dt: 0.1
       quality_feature_schema: legacy_v1
     metadata:
+      feature_contract: legacy_zero_context_v1
       data_domain: public_video_v2_bytetrack_pixel
       split_mode: explicit_files
       role: bytetrack_candidate
