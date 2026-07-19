@@ -21,7 +21,7 @@ py -3.11 scripts/build_research_release.py `
   --require-clean-source
 ```
 
-构建器执行环境 preflight、20 项严格资产校验、`git archive` 源码归档、wheel 构建和允许再分发的证据复制，并生成 terminal `release_manifest.json`。所有对象均记录相对路径、size 与 SHA-256；manifest 不自哈希。
+构建器执行环境 preflight、20 项严格资产校验、`git archive` 源码归档、wheel 构建和允许再分发的证据复制；同时封存最新 full health/acceptance 报告，并生成可直接打开的 `demo/index.html`。最终写入 terminal `release_manifest.json`。所有对象均记录相对路径、size 与 SHA-256；manifest 不自哈希。
 
 复验：
 

@@ -11,6 +11,8 @@ py -3.11 scripts/generate_research_demo.py `
 
 打开 `outputs/release_demo/dashboard/index.html`。面板直接读取 health、acceptance、候选选择和人工核验 JSON，不把 warning 隐藏成 pass。
 
+正式发布包已预生成同一面板，无需再次运行脚本，直接打开 `<release_run>/demo/index.html`；其输入报告保存在 `<release_run>/audit/` 并受 `release_manifest.json` 的 SHA-256 清单约束。
+
 ## 建议 8 分钟叙事
 
 1. 目标（45 秒）：输入连续检测，输出未来像素轨迹、置信诊断与 no-predict。

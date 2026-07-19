@@ -40,6 +40,14 @@ PROFILE_KEYS = {
     "release_version",
     "schema_version",
 }
+EVIDENCE_KEYS = {
+    "acceptance_report",
+    "full_health_check",
+    "idsafe_selection_decision",
+    "idsafe_selection_evaluation",
+    "idsafe_selection_staging",
+    "manual_review",
+}
 
 
 def canonical_json_bytes(payload: object) -> bytes:
@@ -74,6 +82,7 @@ def load_release_profile(path: str | Path) -> dict[str, Any]:
         or type(payload.get("known_warnings")) is not list
         or not payload["known_warnings"]
         or type(payload.get("evidence")) is not dict
+        or set(payload["evidence"]) != EVIDENCE_KEYS
     ):
         raise ValueError("research release profile schema or boundary mismatch")
     if payload["expected_checkpoint_id"].startswith("public_v2_bytetrack_idsafe_v2_"):
@@ -165,6 +174,31 @@ def _copy_included_evidence(profile: Mapping[str, Any], run_root: Path) -> None:
         target = run_root / "evidence" / str(item["id"]) / source.name
         target.parent.mkdir(parents=True, exist_ok=False)
         shutil.copyfile(source, target)
+
+
+def build_demo_assets(
+    *,
+    acceptance_path: Path,
+    health_path: Path,
+    selection_path: Path,
+    manual_review_path: Path,
+    run_root: Path,
+) -> None:
+    """Copy the terminal reports and materialize an immediately viewable dashboard."""
+
+    from scripts.generate_research_demo import generate_demo
+
+    audit_root = run_root / "audit"
+    audit_root.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(acceptance_path, audit_root / "acceptance_report.json")
+    shutil.copyfile(health_path, audit_root / "health_check_full.json")
+    generate_demo(
+        acceptance_path=acceptance_path,
+        health_path=health_path,
+        selection_path=selection_path,
+        manual_review_path=manual_review_path,
+        output_dir=run_root / "demo",
+    )
 
 
 def _build_archives(profile: Mapping[str, Any], run_root: Path) -> None:
@@ -262,6 +296,14 @@ def build_release(
     run_root.mkdir(parents=True, exist_ok=False)
     _write_json(run_root / "audit/environment_preflight.json", environment)
     _write_json(run_root / "audit/asset_verification.json", assets)
+    evidence = profile["evidence"]
+    build_demo_assets(
+        acceptance_path=_project_path(evidence["acceptance_report"]),
+        health_path=_project_path(evidence["full_health_check"]),
+        selection_path=_project_path(evidence["idsafe_selection_decision"]),
+        manual_review_path=_project_path(evidence["manual_review"]),
+        run_root=run_root,
+    )
     _copy_metadata(profile_path, profile, run_root)
     _copy_included_evidence(profile, run_root)
     _build_archives(profile, run_root)

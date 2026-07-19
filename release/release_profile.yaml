@@ -10,6 +10,8 @@ asset_manifest: release/asset_manifest.yaml
 environment_constraints: constraints/research_prototype_py311.txt
 idsafe_candidate_state: candidate_rejected_m2_blocked
 evidence:
+  acceptance_report: outputs/diagnostics/acceptance_report.json
+  full_health_check: outputs/diagnostics/health_check.json
   idsafe_selection_staging: outputs/idsafe_selection_staging/idsafe_stage_20260716T161128Z/selection_staging_manifest.json
   idsafe_selection_decision: outputs/idsafe_selection_staging/idsafe_stage_20260716T161128Z/selection/selection_decision.json
   idsafe_selection_evaluation: outputs/idsafe_selection_staging/idsafe_stage_20260716T161128Z/idsafe_evaluation/selection_evaluation_manifest.json

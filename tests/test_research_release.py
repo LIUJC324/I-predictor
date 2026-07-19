@@ -17,6 +17,67 @@ def canonical(value: object) -> bytes:
 
 
 class ResearchReleaseTests(unittest.TestCase):
+    def test_release_bundle_materializes_ready_to_open_demo_and_reports(self) -> None:
+        from scripts.build_research_release import build_demo_assets
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            acceptance = root / "acceptance.json"
+            health = root / "health.json"
+            selection = root / "selection.json"
+            manual = root / "manual.json"
+            acceptance.write_text(
+                json.dumps(
+                    {
+                        "status": "ready_with_warnings",
+                        "checks": {
+                            "baseline_comparison": {"fde": 14.9, "cv_fde": 64.6},
+                            "serving_regression": {"num_scenarios": 3},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            health.write_text(
+                json.dumps({"status": "ok", "profile": "full", "summary": {"ok": 9}}),
+                encoding="utf-8",
+            )
+            selection.write_text(
+                json.dumps(
+                    {
+                        "state": "candidate_rejected_m2_blocked",
+                        "checkpoint_id": "candidate",
+                        "rules": [{"name": "overall", "passed": False}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            manual.write_text(
+                json.dumps(
+                    {"status": "pending", "num_cases": 60, "reviewed_cases": 0}
+                ),
+                encoding="utf-8",
+            )
+
+            build_demo_assets(
+                acceptance_path=acceptance,
+                health_path=health,
+                selection_path=selection,
+                manual_review_path=manual,
+                run_root=root / "release",
+            )
+
+            self.assertTrue((root / "release/demo/index.html").is_file())
+            self.assertTrue((root / "release/demo/demo_summary.json").is_file())
+            self.assertEqual(
+                (root / "release/audit/acceptance_report.json").read_bytes(),
+                acceptance.read_bytes(),
+            )
+            self.assertEqual(
+                (root / "release/audit/health_check_full.json").read_bytes(),
+                health.read_bytes(),
+            )
+
     def test_direct_release_script_bootstraps_project_imports(self) -> None:
         root = Path(__file__).resolve().parents[1]
         process = subprocess.run(
