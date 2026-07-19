@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,6 +17,27 @@ def canonical(value: object) -> bytes:
 
 
 class ResearchReleaseTests(unittest.TestCase):
+    def test_direct_release_script_bootstraps_project_imports(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        process = subprocess.run(
+            [
+                sys.executable,
+                str(root / "scripts/build_research_release.py"),
+                "--release-profile",
+                str(root / "missing-release-profile.yaml"),
+                "--run-id",
+                "import-probe",
+            ],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        self.assertNotEqual(process.returncode, 0)
+        self.assertNotIn("ModuleNotFoundError", process.stderr)
+        self.assertIn("FileNotFoundError", process.stderr)
+
     def test_tracked_release_profile_keeps_rejected_candidate_out_of_default(self) -> None:
         from scripts.build_research_release import load_release_profile
 
