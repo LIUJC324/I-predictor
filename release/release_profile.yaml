@@ -24,4 +24,3 @@ known_warnings:
   - The default checkpoint uses explicit legacy zero spatial-context and recent-error inputs.
   - The idsafe-v2 candidate failed frozen validation gates and is not registered for serving.
   - Pixel trajectories are not metric ground-plane trajectories without camera-specific calibration.
-  - Source code has no declared public open-source license; external redistribution requires owner review.

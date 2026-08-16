@@ -4,7 +4,7 @@
 
 ## 一句话结论
 
-当前分支 `codex/research-prototype-release` 正在完成完整研究原型发布包。M1 已通过严格门禁；M2 新 idsafe 候选被验证集固定规则拒绝并封存，未接触 test。正式默认仍是历史 `bytetrack_public_v2`。任何后续工作都不得把被拒候选注册为 serving profile，也不得自动填写人工核验。
+研究原型发布工程已在 `research-prototype-release` 分支完成并合入 `main`。M1 已通过严格门禁；M2 新 idsafe 候选被验证集固定规则拒绝并封存，未接触 test。正式默认仍是历史 `bytetrack_public_v2`。本项目为大创研究项目，不对外开源分发。任何后续工作都不得把被拒候选注册为 serving profile，也不得自动填写人工核验。
 
 ## 关键版本与证据
 

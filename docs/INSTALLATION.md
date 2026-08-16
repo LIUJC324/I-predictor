@@ -38,6 +38,6 @@ i-predictor-assets --manifest release/asset_manifest.yaml --scope strict
 
 `minimal` 只要求当前默认 checkpoint；`serving_demo` 追加一个固定场景；`strict` 校验完整回归、idsafe 训练/选择证据和人工核验摘要。本次严格清单包含 20 个 SHA-256 对象。
 
-部分公开素材只能按 tracked recipe 重建，部分 checkpoint 只能从授权的本地资产库恢复。仓库尚未声明公共开源许可证；对外分发源码、权重或数据前必须由项目所有者单独确认许可。
+部分公开素材只能按 tracked recipe 重建，部分 checkpoint 只能从授权的本地资产库恢复。本项目为大创研究项目，源码、权重与数据仅供项目组内部使用，不对外开源分发。
 
 本环境锁用于研究复现，不构成生产部署或安全认证环境。
